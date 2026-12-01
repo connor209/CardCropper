@@ -291,13 +291,13 @@ def short_reason(code):
 
 def evidence_from(result):
     """Every sale an answer found: counted first, then left out (near misses first), capped."""
-    counted = [{"id": sale_id(s), "title": s.get("title") or "", "price": s.get("price"),
+    counted = [{"id": sale_id(s), "item_id": s.get("item_id") or "", "title": s.get("title") or "", "price": s.get("price"),
                 "postage": s.get("postage"), "total": s.get("total"), "date": s.get("date"),
                 "url": s.get("url"), "counted": True, "reason_code": None,
                 "reason": ("overseas, counted" if s.get("put_back_reason") == "nonUkLocation"
                            else "high postage, counted") if s.get("put_back") else ""}
                for s in (result or {}).get("sales") or []]
-    out = [{"id": sale_id(s), "title": s.get("title") or "", "price": s.get("price"),
+    out = [{"id": sale_id(s), "item_id": s.get("item_id") or "", "title": s.get("title") or "", "price": s.get("price"),
             "postage": s.get("postage"), "total": s.get("total"), "date": s.get("date"),
             "url": s.get("url"), "counted": False, "reason_code": s.get("reason"),
             "reason": short_reason(s.get("reason")) + (f" ({s['detail']})" if s.get("detail") else "")}

@@ -672,12 +672,14 @@ class PriceBatchTab(ttk.Frame):
         if r is None or i is None or i >= len(ev):
             return
         url = ev[i].get("url") or ""
-        if not url:
+        item = market.item_id_of(ev[i].get("item_id") or ev[i].get("id"), url)
+        if not url and not item:
             self._picture("sale", "", empty="no listing link")
             return
-        # The listing's own page, read once and remembered (market.sqlite) —
-        # the same picture the Market page shows. A bigger size of it.
-        self._picture("sale", "", resolve=lambda: market.sized(market.listing_image(url), 500))
+        # eBay's own answer through Comp Finder first, then the listing's
+        # page; found once and remembered (market.sqlite). A bigger size of it.
+        self._picture("sale", "", resolve=lambda: market.sized(
+            market.sale_picture(url, item), 500))
 
     def _open_pic(self, key):
         url = self.pic_urls.get(key) or ""

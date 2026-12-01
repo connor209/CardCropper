@@ -436,6 +436,30 @@ def market_checks(work):
           "a page without a picture should give none")
     check(market.listing_image("https://www.ebay.co.uk/itm/9", get=page) == "",
           "a listing that gave no picture should not be asked again within a day")
+    # A page that could not be read (eBay's bot check) is not remembered as "no picture".
+    def blocked(u):
+        raise OSError("HTTP Error 403")
+    check(market.listing_image("https://www.ebay.co.uk/itm/77", get=blocked) == "", "blocked page")
+    check(market.listing_image("https://www.ebay.co.uk/itm/77", get=page) ==
+          "https://i.ebayimg.com/images/g/xyz/s-l1600.jpg", "a blocked read was remembered")
+    # A sale's picture: eBay's own answer through Comp Finder first, the page only after.
+    check(market.item_id_of("", "https://www.ebay.co.uk/itm/Riolu-BW33/226512345678?hash=x")
+          == "226512345678" and market.item_id_of("226512345679") == "226512345679"
+          and market.item_id_of("Card 2", "") == "", "item numbers")
+    asked = []
+    sale = "https://www.ebay.co.uk/itm/226512345678"
+    got = market.sale_picture(sale, api=lambda i: asked.append(i) or "https://i.ebayimg.com/api.jpg",
+                              get=blocked)
+    check(got == "https://i.ebayimg.com/api.jpg" and asked == ["226512345678"], f"api first: {got}")
+    market.sale_picture(sale, api=lambda i: asked.append(i) or "", get=blocked)
+    check(len(asked) == 1, "a sale's picture was asked for twice")
+    got = market.sale_picture("https://www.ebay.co.uk/itm/226512345670", api=lambda i: "",
+                              get=page)
+    check(got == "https://i.ebayimg.com/images/g/xyz/s-l1600.jpg", "page after the api")
+    def down(i):
+        raise RuntimeError("Comp Finder: HTTP 404")
+    check(market.sale_picture("https://www.ebay.co.uk/itm/226512345671", api=down, get=page)
+          == "https://i.ebayimg.com/images/g/xyz/s-l1600.jpg", "an older Comp Finder still falls back")
 
     url = market.ebay_sold_url("Lugia 78/124 Fates Collide Pokemon NM")
     check("LH_Sold=1" in url and "Pokemon" not in url and "NM" not in url,
@@ -677,9 +701,10 @@ def price_batch_checks(work):
         from PIL import Image as _Image
         from cardcropper import market, variant_tab
         asked = []
-        real_pics = variant_tab.fetch_image, market.listing_image
+        real_pics = variant_tab.fetch_image, market.listing_image, market._api_picture
         variant_tab.fetch_image = lambda url: asked.append(url) or _Image.new("RGB", (400, 560))
-        market.listing_image = lambda url: "https://i.ebayimg.com/images/g/x/s-l140.jpg"
+        market.listing_image = lambda url, **k: "https://i.ebayimg.com/images/g/x/s-l140.jpg"
+        market._api_picture = lambda item: ""
         try:
             tab._pics_for = None
             tab._show_card()
@@ -694,7 +719,7 @@ def price_batch_checks(work):
             for k in ("scan", "catalogue", "sale"):
                 check(tab.pics[k].find_all(), f"{k} picture not drawn")
         finally:
-            variant_tab.fetch_image, market.listing_image = real_pics
+            variant_tab.fetch_image, market.listing_image, market._api_picture = real_pics
         tab.sales.selection_set("s1")
         tab.toggle_pick()
         wait(lambda: (tab._row("KP2").get("picks_price") or {}).get("pence") == 1249)

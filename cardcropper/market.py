@@ -157,7 +157,15 @@ def listing_image(url, path=None, get=None, now=None):
             m = _EBAYIMG.search(html)
             image = m.group(0) if m else ""
     except Exception:                                       # noqa: BLE001
-        image = ""
+        # A page that could not be read (eBay's bot check, a 403, no
+        # network) says nothing about the listing: remember nothing, so the
+        # next look asks again rather than showing "no picture" for a day.
+        return ""
+    _remember_picture(url, image, now, path)
+    return image
+
+
+def _remember_picture(url, image, now, path=None):
     db = connect(path)
     try:
         db.execute("INSERT OR REPLACE INTO pictures (url, image, checked_at) VALUES (?,?,?)",
@@ -165,7 +173,56 @@ def listing_image(url, path=None, get=None, now=None):
         db.commit()
     finally:
         db.close()
-    return image
+
+
+_ITEM_IN_URL = re.compile(r"/itm/(?:[^/?#]+/)?(\d{9,15})")
+
+
+def item_id_of(sale_id="", url=""):
+    """The eBay item number of a sale, off its id or its listing URL; '' if neither has one."""
+    s = str(sale_id or "").strip()
+    if s.isdigit() and 9 <= len(s) <= 15:
+        return s
+    m = _ITEM_IN_URL.search(url or "")
+    return m.group(1) if m else ""
+
+
+def _api_picture(item_id):
+    from . import house_api
+    res = house_api.http_get(f"/api/ebay/sale-picture?itemId={item_id}")
+    return (res or {}).get("picture") or "" if (res or {}).get("ok") else ""
+
+
+def sale_picture(url, item_id="", path=None, api=None, get=None, now=None):
+    """
+    The picture of a sold listing, for the Price batches page: one already
+    found (market.sqlite), else eBay's own answer through Comp Finder
+    (GetItem with the account's eBay token — any listing ended within 90
+    days), else the listing's page as listing_image reads it. eBay serves
+    its bot check to a page read from a desktop app often enough that the
+    page is the fallback, not the way in. '' when none of them has one.
+    """
+    now = now or time.time()
+    key = url or (f"item:{item_id}" if item_id else "")
+    if not key:
+        return ""
+    db = connect(path)
+    try:
+        row = db.execute("SELECT image FROM pictures WHERE url=?", (key,)).fetchone()
+    finally:
+        db.close()
+    if row is not None and row["image"]:
+        return row["image"]
+    item = item_id_of(item_id, url)
+    if item:
+        try:
+            image = (api or _api_picture)(item)
+        except Exception:                                   # noqa: BLE001 — older Comp Finder, offline
+            image = ""
+        if image:
+            _remember_picture(key, image, now, path)
+            return image
+    return listing_image(url, path=path, get=get, now=now) if url else ""
 
 
 # ---------------------------------------------------------------- Comp Finder login
