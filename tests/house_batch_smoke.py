@@ -1,0 +1,257 @@
+"""
+The Price batches page's working list (house_batch) and its Comp Finder
+client (house_api). No network and no display: Comp Finder's answers are made
+up here in the shape its fields form returns (Comp Finder docs/BATCH_COMPS.md).
+
+What it pins, each a way a batch could go out wrong:
+
+* a row is the card as CardUploader has it, priced at its LISTING grade;
+* an answer never overwrites a price you typed or set from picks, and new
+  sales drop old picks and a Checked mark;
+* a "check first" price never reaches the change file until it is checked,
+  typed over or picked from;
+* a bulk edit touches only rows ticked AND on screen;
+* changing which sales count drops comps that were for the old choice;
+* the client sends the fields form at depth 3, a few cards a call, and a
+  failed call costs those cards rather than the batch.
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from cardcropper import house_api, house_batch as hb, pricing, variants  # noqa: E402
+
+
+def check(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+
+
+def job():
+    return {"jobId": "job-9", "jobName": "KQ", "settings": {"tcg": "pokemon english"},
+            "results": {"cards": [
+                {"inventoryId": "i1", "sku": "KQ1", "title": "Riolu BW33 Black Star Promo NM",
+                 "cardName": "Riolu", "cardnumber": "BW33", "setName": "Black and White Promos",
+                 "variant": "Holofoil", "condition": "NM", "price": "2.49", "status": "processed",
+                 "year": 2012},
+                {"inventoryId": "i2", "sku": "KQ2", "title": "Lugia 78/124 Fates Collide Pokemon NM",
+                 "cardName": "Lugia", "cardnumber": "78/124", "setName": "Fates Collide",
+                 "variant": "Normal", "condition": "NM", "price": "2.49", "status": "listed",
+                 "year": 2016},
+                {"inventoryId": "i3", "sku": "KQ10", "title": "Aron 44/100 Crystal Guardians NM",
+                 "cardnumber": "44/100", "setName": "Crystal Guardians", "variant": "Normal",
+                 "condition": "NM", "price": "2.49", "status": "processed", "year": 2006},
+            ]}}
+
+
+def sale(title, price, postage=0.0, counted=True, reason=None, item=None):
+    s = {"title": title, "price": price, "postage": postage, "total": round(price + postage, 2),
+         "date": "2026-11-20", "item_id": item or f"{title}-{price}", "url": None}
+    if not counted:
+        s["reason"] = reason or "variantMismatch"
+    return s
+
+
+def answer(sku, pence_, decision="apply", n=5, sales=None, excluded=None, rule_key=None):
+    return {"sku": sku, "suggested_pence": pence_, "suggested_price": None if pence_ is None else pence_ / 100,
+            "n_comps": n, "decision": decision, "decision_reason": decision, "confidence": "High",
+            "flags": {"few_comps": n < 4, "wide_spread": False}, "engine_price": 3.0,
+            "sales": sales or [], "excluded": excluded or [],
+            "search": [{"rung": "exact", "query": "q", "fetched": 9, "added": 9}],
+            "rule_key": rule_key or f"v1|{sku.lower()}"}
+
+
+def model_checks(work):
+    j = job()
+    b = hb.new_batch(j, grades={"KQ2": "LP"})
+    rows = {r["sku"]: r for r in b["rows"]}
+    check(len(b["rows"]) == 3 and b["game"] == "pokemon" and b["language"] == "English", "batch")
+    check(rows["KQ2"]["condition"] == "LP" and rows["KQ2"]["graded"], "priced at the listing grade")
+    check(rows["KQ1"]["condition"] == "NM" and not rows["KQ1"]["graded"], "ungraded keeps the job's")
+    check(rows["KQ10"]["name"] == "Aron" and rows["KQ10"]["name_guessed"], f"name off the title: {rows['KQ10']}")
+    check(rows["KQ1"]["current"] == 249 and rows["KQ2"]["listed"], "current price and listed")
+    check(all(hb.status(r) == "unpriced" for r in b["rows"]), "fresh rows are unpriced")
+    card = hb.card_for_row(rows["KQ2"], {"any_language": True, "overseas": False})
+    check(card == {"sku": "KQ2", "name": "Lugia", "number": "78/124", "set": "Fates Collide",
+                   "variant": "Normal", "condition": "LP", "language": "English", "game": "pokemon",
+                   "year": "2016", "title": "Lugia 78/124 Fates Collide Pokemon NM",
+                   "current_price": 2.49, "any_language": True, "overseas": False}, f"card {card}")
+
+    # Answers on rows.
+    sales = [sale("Riolu BW33 promo", 48.0, 1.5), sale("Riolu BW33 Black Star", 52.0)]
+    ex = [sale("Riolu BW33 Cosmos", 14.0, counted=False), sale("Riolu 33/101", 2.0, counted=False,
+                                                              reason="wrongNumber")]
+    b = hb.apply_results(b, {"KQ1": answer("KQ1", 4999, sales=sales, excluded=ex, n=2,
+                                          decision="terapeak"),
+                             "KQ2": answer("KQ2", 449),
+                             "KQ10": {"sku": "KQ10", "error": "timeout", "decision": "hold"}})
+    rows = {r["sku"]: r for r in b["rows"]}
+    check(rows["KQ1"]["price"] == 4999 and rows["KQ1"]["price_source"] == "comps", "price follows comps")
+    check(hb.status(rows["KQ1"]) == "thin", "a terapeak decision is check first")
+    check(hb.status(rows["KQ2"]) == "ready", "an apply is ready")
+    check(hb.status(rows["KQ10"]) == "failed", "a failed lookup says so")
+    ev = rows["KQ1"]["comps"]["evidence"]
+    check([e["counted"] for e in ev] == [True, True, False, False], "counted first")
+    check(ev[2]["reason"] == "other printing" and ev[3]["reason"] == "different number", "why, in words")
+    check(rows["KQ1"]["comps"]["rule_key"] == "v1|kq1", "the rule key Comp Finder gave")
+
+    # Check first never reaches the change file until checked.
+    changes, held = hb.price_changes(b)
+    check([c["sku"] for c in changes] == ["KQ2"], f"only Ready goes: {changes}")
+    check(("KQ1", "Check first") in held and ("KQ10", "Lookup failed") in held, f"held {held}")
+    check(changes[0]["value"] == "4.49" and changes[0]["old"] == 2.49 and changes[0]["listed"],
+          "the change carries old and listed")
+    b = hb.mark_checked(b, {"KQ1"})
+    check(hb.status([r for r in b["rows"] if r["sku"] == "KQ1"][0]) == "checked", "checked")
+    check({c["sku"] for c in hb.price_changes(b)[0]} == {"KQ1", "KQ2"}, "checked goes")
+    check(not variants.validate_changes(hb.price_changes(b)[0], "pokemon"), "valid change file")
+
+    # A typed price stays when new sales arrive; Checked and picks go.
+    b = hb.set_price(b, "KQ2", 599)
+    b = hb.set_picks(b, "KQ1", [ev[0]["id"]], {"suggested_pence": 4999, "n": 1, "method": "lowest"})
+    check([r for r in b["rows"] if r["sku"] == "KQ1"][0]["picks"], "picks kept")
+    b = hb.apply_results(b, {"KQ1": answer("KQ1", 5249, sales=sales, n=2, decision="terapeak"),
+                             "KQ2": answer("KQ2", 499)})
+    rows = {r["sku"]: r for r in b["rows"]}
+    check(rows["KQ2"]["price"] == 599 and rows["KQ2"]["price_source"] == "typed", "typed price stays")
+    check(rows["KQ1"]["price"] == 5249 and rows["KQ1"]["picks"] is None
+          and rows["KQ1"]["checked_at"] is None, "new sales: picks and checked go, comps price follows")
+    check(hb.status(rows["KQ2"]) == "ready", "a typed price over an apply is ready")
+
+    # Picks: the figure is Comp Finder's, shown beside the counted one.
+    ev = rows["KQ1"]["comps"]["evidence"]
+    b = hb.set_picks(b, "KQ1", [ev[1]["id"]], {"suggested_pence": 5299, "n": 1, "method": "lowest"})
+    r1 = [r for r in b["rows"] if r["sku"] == "KQ1"][0]
+    check(hb.comps_shown(r1) == (5299, 1, True, 5249), f"shown {hb.comps_shown(r1)}")
+    check(hb.reprice_item(r1) == {"id": "KQ1", "condition": "NM", "game": "pokemon",
+                                  "sales": [{"price": 52.0, "postage": 0.0}]}, "reprice item")
+    b = hb.use_picks_price(b, "KQ1")
+    r1 = [r for r in b["rows"] if r["sku"] == "KQ1"][0]
+    check(r1["price"] == 5299 and r1["price_source"] == "picks", "use this price")
+    check(hb.status(r1) == "checked", "a price from your picks counts as looked at")
+    same = [e["id"] for e in ev if e["counted"]]
+    b = hb.set_picks(b, "KQ1", same)
+    check([r for r in b["rows"] if r["sku"] == "KQ1"][0]["picks"] is None, "picks equal to counted are none")
+
+    # Bulk only on ticked AND on screen.
+    shown = hb.filter_rows(b["rows"], "all", "lugia")
+    on = hb.ticked_on_screen({"KQ1", "KQ2"}, shown)
+    check(on == ["KQ2"], f"ticked on screen {on}")
+    b2 = hb.bulk(b, on, "clear")
+    check([r for r in b2["rows"] if r["sku"] == "KQ1"][0]["price"] == 5299, "a hidden tick untouched")
+    b2 = hb.bulk(b, ["KQ1", "KQ2"], "compsPct", 10)
+    check([r for r in b2["rows"] if r["sku"] == "KQ2"][0]["price"] == 549, "comps +10% laddered")
+    b2 = hb.bulk(b, ["KQ2"], "current")
+    check([r for r in b2["rows"] if r["sku"] == "KQ2"][0]["price"] == 249, "keep CardUploader's")
+    check(hb.status([r for r in b2["rows"] if r["sku"] == "KQ2"][0]) == "same", "unchanged")
+    check(hb.ladder_up(250) == 299 and hb.ladder_up(201) == 249 and hb.ladder_up(10) == 99, "ladder")
+    check(hb.parse_price("£4.49") == 449 and hb.parse_price("4.4.9") is None, "parse price")
+
+    # Which sales count changed: comps go, a typed price stays.
+    b3 = hb.set_settings(b, any_language=True)
+    rows3 = {r["sku"]: r for r in b3["rows"]}
+    check(all(r["comps"] is None for r in b3["rows"]), "comps dropped on a settings change")
+    check(rows3["KQ2"]["price"] == 599 and rows3["KQ1"]["price"] == 5299, "your prices stay")
+
+    # Sorting and filtering.
+    check([r["sku"] for r in hb.sort_rows(b["rows"], "sku")] == ["KQ1", "KQ2", "KQ10"], "natural SKU")
+    check([r["sku"] for r in hb.filter_rows(b["rows"], "failed")] == ["KQ10"], "filter failed")
+
+    # Re-fetching the job keeps the work, refreshes CardUploader's fields.
+    j2 = job()
+    j2["results"]["cards"][1]["price"] = "5.99"
+    del j2["results"]["cards"][2]
+    j2["results"]["cards"].append({"sku": "KQ11", "title": "Natu 59/75", "cardName": "Natu",
+                                   "price": "2.49", "status": "processed"})
+    b4, added, gone = hb.merge_job(b, j2, grades={"KQ2": "LP"})
+    rows4 = {r["sku"]: r for r in b4["rows"]}
+    check(added == ["KQ11"] and gone == ["KQ10"], f"merge {added} {gone}")
+    check(rows4["KQ2"]["current"] == 599 and rows4["KQ2"]["price"] == 599, "current refreshed")
+    check(hb.status(rows4["KQ2"]) == "same", "now matches CardUploader")
+    b5, _, _ = hb.merge_job(b, job(), grades={"KQ2": "MP"})
+    r5 = [r for r in b5["rows"] if r["sku"] == "KQ2"][0]
+    check(r5["condition"] == "MP" and r5["comps"] is None and r5["price"] == 599,
+          "a new grade drops comps, keeps a typed price")
+
+    # The file round-trips.
+    path = os.path.join(work, "pricebatch-KQ.json")
+    hb.save(b, path)
+    check(hb.load(path) == json.loads(json.dumps(b)), "round trip")
+    check(hb.path_for(os.path.join(work, "job-KQ.json"), "KQ") == path, "path beside the job")
+
+    # The rows Comp Finder is told about carry the evidence, nothing else.
+    srv = hb.row_for_server(rows["KQ1"])
+    check(set(srv) == {"sku", "title", "number", "set", "rule_key", "price", "comps"}, "server row")
+    check(srv["comps"]["evidence"][0]["counted"] is True, "evidence counted")
+
+
+def client_checks():
+    calls = []
+
+    def post(path, body):
+        calls.append((path, body))
+        if path == "/api/batch-comps" and "reprice" in body:
+            return {"ok": True, "results": [{"id": it["id"], "n": len(it["sales"]),
+                                             "suggested_pence": 449, "method": "lowest"}
+                                            for it in body["reprice"]]}
+        if len(calls) == 2:
+            return {"ok": False, "error": "SoldComps timed out"}
+        return {"ok": True, "results": [answer(c["sku"], 249) for c in body["cards"]]}
+
+    cards = [{"sku": f"K{i}"} for i in range(14)]
+    seen = []
+    out = house_api.price_cards(cards, post=post, progress=lambda a, b: seen.append((a, b)))
+    check([len(b["cards"]) for _, b in calls] == [6, 6, 2], f"chunks {[len(b['cards']) for _, b in calls]}")
+    check(all(b["depth"] == 3 for _, b in calls), "depth 3")
+    check(len(out) == 14 and out["K6"]["error"] == "SoldComps timed out" and out["K0"]["suggested_pence"] == 249,
+          "a failed call costs only its cards")
+    check(seen[-1] == (14, 14), "progress")
+
+    def refused(path, body):
+        return {"ok": False, "error": "No SoldComps API key set", "isAuthError": True}
+    try:
+        house_api.price_cards(cards, post=refused)
+        check(False, "a refused key must end the run")
+    except pricing.CompFinderError:
+        pass
+
+    calls.clear()
+    rp = house_api.reprice([{"id": "KQ1", "sales": [{"price": 1, "postage": 0}]}], post=post)
+    check(rp["KQ1"]["suggested_pence"] == 449, "reprice")
+    stopped = house_api.price_cards(cards, post=post, stop=lambda: True)
+    check(stopped == {}, "stop before the first call")
+
+    sent = []
+    house_api.vote("down", {"rule_key": "v1|x"}, reason="tooHigh", comment="c",
+                   post=lambda p, b: sent.append((p, b)) or {"ok": True})
+    check(sent[0] == ("/api/price-feedback", {"verdict": "down", "row": {"rule_key": "v1|x"},
+                                              "key": "v1|x", "reason": "tooHigh", "comment": "c"}),
+          f"vote {sent}")
+    sent.clear()
+    house_api.save_rule("v1|x", "Riolu", {"kinds": ["stamped"]}, row={"sku": "K"},
+                        post=lambda p, b: sent.append((p, b)) or {"ok": True})
+    check(sent[0][0] == "/api/price-rules" and sent[0][1]["key"] == "v1|x" and sent[0][1]["row"], "rule")
+    kinds, rules, problem = house_api.list_rules(
+        get=lambda p: {"ok": True, "kinds": [{"key": "stamped"}],
+                       "rules": [{"card_key": "v1|x", "kinds": ["stamped"]}]})
+    check(rules["v1|x"]["kinds"] == ["stamped"] and not problem, "list rules")
+
+
+def main():
+    work = tempfile.mkdtemp(prefix="cc-housebatch-")
+    try:
+        model_checks(work)
+        client_checks()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print("house batch smoke: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -9,6 +9,7 @@ priced, change file written — and each leaves a file behind:
     <job data>.json           saved by the extension (jobName = <code>)
     variant-queue-<code>.csv  Variants tab
     priced-<code>.json        Batch & price → Price & report
+    pricebatch-<code>.json    Price batches (Comp Finder's house pricing)
     run-report-<code>.txt     the same
     changes-<code>.json       Write change file
 
@@ -139,6 +140,7 @@ def scan(root):
                                       ("grades-", "grades", ".csv"),
                                       ("checks-", "checks", ".csv"),
                                       ("variant-queue-", "variants", ".csv"),
+                                      ("pricebatch-", "pricebatch", ".json"),
                                       ("priced-", "priced", ".json"),
                                       ("run-report-", "report", ".txt"),
                                       ("changes-", "changes", ".json")):
@@ -152,7 +154,7 @@ def scan(root):
                     break
             else:
                 if n.endswith(".json") and not n.startswith(("manifest-", "priced-",
-                                                             "changes-")):
+                                                             "pricebatch-", "changes-")):
                     try:
                         name = _job_name(p)
                     except OSError:
@@ -202,8 +204,13 @@ def _batch(code, roles):
         b.stages["variants"] = (False, "job saved — not opened on Variants yet")
     else:
         b.stages["variants"] = (False, "no job data saved yet")
+    pb = _read_json(roles.get("pricebatch", "")) if "pricebatch" in roles else None
     priced = _read_json(roles.get("priced", "")) if "priced" in roles else None
-    if priced:
+    if pb and isinstance(pb, dict) and pb.get("rows") is not None:
+        from . import house_batch
+        st = house_batch.stage(pb)
+        b.stages["priced"] = (st in ("Ready to push", "Up to date"), f"Price batches: {st}")
+    elif priced:
         with_price = sum(1 for p in priced if p.get("suggested") is not None)
         ready = ""
         if "report" in roles:
@@ -253,7 +260,7 @@ def _export(folder):
 NEXT = {"batched": ("Make batches & check", "batch"),
         "graded": ("Grade the cards", "grade"),
         "variants": ("Check the special printings", "variants"),
-        "priced": ("Price & report", "batch"),
+        "priced": ("Price the batch", "pricebatch"),
         "changes": ("Write the change file", "batch")}
 NEXT_EXPORT = {"graded": ("Grade the cards", "condition"),
                "changes": ("Write grades to a copy of the CSV", "condition")}

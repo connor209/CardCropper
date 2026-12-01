@@ -43,6 +43,16 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Open a batch from a different place (e.g. copy a batch folder
       elsewhere): its scans still show.
 
+## 3b. Price batches
+- [ ] Pick a fetched job; every card is listed with CardUploader's price.
+- [ ] **£ Price batch**: answers land six at a time; statuses Ready / Check first / Lookup failed look right.
+- [ ] Select a Check first card: the sales are listed with why; double-click one to untick it — the figure changes; Use this price.
+- [ ] Type a price, price the batch again (More ▾): your price stays.
+- [ ] ＋ Rule for this card…: saved, the card is priced again, the left-out sales say "your rule".
+- [ ] 👍 / 👎 say they were kept.
+- [ ] Selected ▾ edits only the selected rows on screen.
+- [ ] Write change file: only Ready / Checked prices go; held cards are named. Apply with the extension.
+
 ## 4. Condition a CSV
 - [ ] Prepare a real export; ranking looks sensible (worst first).
 - [ ] Grade in the side panel with keys 1-6 and Enter; the review sheet updates.

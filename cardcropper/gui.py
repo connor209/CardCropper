@@ -906,9 +906,10 @@ def main():
     def open_jobs():
         def fetched(path):
             folders.remember("variants", path)
-            cu_page = sh_.objects.get("carduploader")
-            if cu_page is not None:
-                cu_page.refresh_jobs()
+            for key in ("carduploader", "pricebatch"):
+                page = sh_.objects.get(key)
+                if page is not None:
+                    page.refresh_jobs()
         JobsWindow(root, on_fetched=fetched)
     sh_.actions = {"jobs": open_jobs, "freezes": sh_.open_freezes}
 
@@ -922,6 +923,15 @@ def main():
     sh_.add_page("carduploader", lambda m: CardUploaderTab(m, actions={
         "market": lambda title: (sh_.show("prices"), prices.lookup(title)),
         "lookup": to_lookup, "jobs": open_jobs}))
+    # Price batches: a CardUploader job priced by Comp Finder's house rules.
+    from .price_batch_tab import PriceBatchTab
+    sh_.add_page("pricebatch", lambda m: PriceBatchTab(m, actions={"jobs": open_jobs}))
+
+    def to_pricebatch(b):
+        sh_.show("pricebatch")
+        page = sh_.objects.get("pricebatch")
+        if page is not None and b.files.get("job"):
+            page.load(b.files["job"])
     sh_.add_tool("CardUploader jobs…", open_jobs, separator=True)
     # The history the extension saved, filed into the settings folder, is
     # what Make batches reads so a batch code is never reused.
@@ -931,7 +941,7 @@ def main():
         ops.history_var.set(saved_history)
     sh_.add_page("batches", lambda m: BatchesTab(m, actions={
         "grade": to_grade, "condition": to_condition, "variants": to_variants,
-        "batch": to_ops, "jobs": open_jobs}))
+        "batch": to_ops, "pricebatch": to_pricebatch, "jobs": open_jobs}))
 
     workers = (crop, split, condition, ops, grade, prices, lib, lookup)
     busy = lambda: any(                                     # noqa: E731

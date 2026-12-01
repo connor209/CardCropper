@@ -313,6 +313,9 @@ def changes_cmd(argv):
     ap.add_argument("--grades", help="grades-<code>.csv: condition changes")
     ap.add_argument("--pricing", help="folder holding priced-<job>.json / terapeak-<job>.csv")
     ap.add_argument("--variants", help="decided variant-queue CSV: variant switches")
+    ap.add_argument("--price-batch", dest="price_batch",
+                    help="pricebatch-<job>.json from the Price batches page: its Ready and "
+                         "Checked prices (used instead of --pricing)")
     a = ap.parse_args(argv)
     job, job_id, name = _load_job(a.job)
     tag = name or job_id or "job"
@@ -324,7 +327,17 @@ def changes_cmd(argv):
         cc, holds = report.condition_changes(job, final, game, capped)
         changes += cc
         print(f"{len(cc)} condition change(s); {len(holds)} card(s) not graded or held")
-    if a.pricing and not os.path.exists(os.path.join(a.pricing, f"priced-{tag}.json")):
+    if a.price_batch:
+        from . import house_batch
+        pb = house_batch.load(a.price_batch)
+        pc, held = house_batch.price_changes(pb)
+        changes += pc
+        print(f"{len(pc)} price change(s) from Price batches; {len(held)} card(s) held")
+        for sku, why in held[:12]:
+            print(f"  held {sku}: {why}")
+        if len(held) > 12:
+            print(f"  … and {len(held) - 12} more")
+    elif a.pricing and not os.path.exists(os.path.join(a.pricing, f"priced-{tag}.json")):
         print(f"no priced-{tag}.json in {a.pricing} — price the job first; no price changes")
     elif a.pricing:
         priced = _load_priced(os.path.join(a.pricing, f"priced-{tag}.json"))

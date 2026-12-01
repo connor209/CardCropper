@@ -96,7 +96,7 @@ def job_for(path):
         return direct
     from . import pipeline
     for n in os.listdir(folder):
-        if n.endswith(".json") and not n.startswith(("priced-", "changes-", "manifest-")):
+        if n.endswith(".json") and not n.startswith(("priced-", "pricebatch-", "changes-", "manifest-")):
             p = os.path.join(folder, n)
             try:
                 if pipeline._job_name(p) == tag:                 # noqa: SLF001

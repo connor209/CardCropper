@@ -207,6 +207,15 @@ def pipeline_checks(work):
     ka = status()
     check(ka.stages["priced"][0] and ka.next_page == "batch"
           and ka.next_step == "Write the change file", f"after pricing: {ka.stages}")
+    # A batch priced on the Price batches page is read from its own file.
+    from cardcropper import house_batch
+    pb = house_batch.new_batch({"jobName": "KA", "jobId": "j1", "results": {"cards": [
+        {"sku": "KA1", "title": "Card 1/100", "cardName": "Card", "price": "2.49"}]}})
+    house_batch.save(house_batch.set_price(pb, "KA1", 499), os.path.join(folder, "pricebatch-KA.json"))
+    ka = status()
+    check(ka.stages["priced"] == (True, "Price batches: Ready to push") and ka.files.get("job"),
+          f"price batch not read: {ka.stages['priced']}")
+    os.remove(os.path.join(folder, "pricebatch-KA.json"))
     with open(os.path.join(folder, "changes-KA.json"), "w", encoding="utf-8") as fh:
         _json.dump({"changes": [{}, {}]}, fh)
     ka = status()
@@ -584,6 +593,123 @@ def cu_tab_checks(work):
         root.destroy()
 
 
+def price_batch_checks(work):
+    """The Price batches page prices a job through (a stand-in for) Comp Finder and writes the change file."""
+    import json as _json
+    import time as _time
+    import tkinter as tk
+    from tkinter import messagebox
+    from cardcropper import folders, house_api, house_batch, ui
+    from cardcropper.price_batch_tab import PriceBatchTab
+
+    root_dir = os.path.join(work, "pb")
+    folder = os.path.join(root_dir, "26.12.01 - 001", "cropped")
+    os.makedirs(folder)
+    cards = [{"sku": f"KP{i}", "title": f"Card{i} {i}/100 Set", "cardName": f"Card{i}",
+              "cardnumber": f"{i}/100", "setName": "Set", "variant": "Normal", "condition": "NM",
+              "price": "2.49", "status": "listed" if i == 1 else "processed",
+              "inventoryId": f"i{i}"} for i in (1, 2, 3)]
+    job_path = os.path.join(folder, "job-KP.json")
+    with open(job_path, "w", encoding="utf-8") as fh:
+        _json.dump({"jobName": "KP", "jobId": "jp", "settings": {"tcg": "pokemon english"},
+                    "results": {"cards": cards}}, fh)
+    folders.save_settings(batches_root=root_dir, recent={})
+
+    def sale(t, p, counted=True):
+        s = {"title": t, "price": p, "postage": 0.0, "total": p, "date": "2026-11-20",
+             "item_id": t, "url": None}
+        if not counted:
+            s["reason"] = "variantMismatch"
+        return s
+    answers = {
+        "KP1": {"suggested_pence": 499, "n_comps": 6, "decision": "apply", "rule_key": "v1|card1",
+                "sales": [sale("Card1 1/100", 4.5)], "excluded": [sale("Card1 1/100 Reverse", 9.0, False)]},
+        "KP2": {"suggested_pence": 1299, "n_comps": 2, "decision": "terapeak", "rule_key": "v1|card2",
+                "decision_reason": "a rise on 2 sales", "sales": [sale("Card2 2/100", 12.0), sale("Card2 2/100 NM", 14.0)]},
+        "KP3": {"error": "timeout", "decision": "hold", "rule_key": "v1|card3"},
+    }
+    sent = []
+    real = house_api.price_cards, house_api.reprice, house_api.list_rules
+
+    def fake_price(cards_, **kw):
+        sent.extend(cards_)
+        return {c["sku"]: dict(answers[c["sku"]], sku=c["sku"]) for c in cards_}
+    house_api.price_cards = fake_price
+    house_api.reprice = lambda items: {it["id"]: {"suggested_pence": 1249, "n": len(it["sales"]),
+                                                  "method": "lowest"} for it in items}
+    house_api.list_rules = lambda: ([], {}, "")
+    said = []
+    real_mb = messagebox.askyesno, messagebox.showinfo, messagebox.showerror
+    messagebox.askyesno = lambda t, m, **k: said.append(m) or False
+    messagebox.showinfo = messagebox.showerror = lambda t, m, **k: said.append(m)
+    root = tk.Tk()
+    try:
+        ui.apply_theme(root)
+        page = tk.Frame(root)
+        page.pack(fill="both", expand=True)
+        tab = PriceBatchTab(page)
+
+        def wait(cond, secs=10):
+            deadline = _time.time() + secs
+            while _time.time() < deadline and not cond():
+                root.update()
+                _time.sleep(0.03)
+            root.update()
+        tab.load(job_path)
+        wait(lambda: len(tab.tv.get_children()) == 3)
+        check(len(tab.tv.get_children()) == 3, "the job's cards are not listed")
+        check(os.path.exists(os.path.join(folder, "pricebatch-KP.json")), "batch not saved beside the job")
+        tab.price("unpriced")
+        wait(lambda: not tab._busy() and tab.batch["rows"][0].get("comps"))
+        wait(lambda: "Priced" in str(tab.state_lbl.cget("text")))
+        check(len(sent) == 3 and sent[0]["name"] == "Card1" and sent[0]["number"] == "1/100",
+              f"fields form not sent: {sent[:1]}")
+        st = {tab.tv.set(i, "sku"): tab.tv.set(i, "status") for i in tab.tv.get_children()}
+        check(st == {"KP1": "Ready", "KP2": "Check first", "KP3": "Lookup failed"}, f"statuses {st}")
+
+        # The sales behind a check-first price: untick one, the figure is Comp Finder's.
+        tab.tv.selection_set("KP2")
+        tab.tv.focus("KP2")
+        tab._picked_row()
+        check(len(tab.sales.get_children()) == 2, "the sales are not listed")
+        tab.sales.selection_set("s1")
+        tab.toggle_pick()
+        wait(lambda: (tab._row("KP2").get("picks_price") or {}).get("pence") == 1249)
+        check(house_batch.comps_shown(tab._row("KP2"))[:3] == (1249, 1, True), "picks not repriced")
+        tab.use_picks()
+        check(tab._row("KP2")["price"] == 1249 and house_batch.status(tab._row("KP2")) == "checked",
+              "use this price")
+
+        # A bulk edit only on the selected rows on screen.
+        tab.find_var.set("card1")
+        root.update()
+        tab.tv.selection_set(tab.tv.get_children())
+        tab.bulk("ladder")
+        check(tab._row("KP1")["price"] == 499 and tab._row("KP2")["price"] == 1249, "bulk overreached")
+        tab.find_var.set("")
+        root.update()
+
+        # Write change file: Ready and checked go, the failed lookup is held.
+        tab.write_changes()
+        cpath = os.path.join(folder, "changes-KP.json")
+        check(os.path.exists(cpath), f"no change file: {said}")
+        with open(cpath, encoding="utf-8") as fh:
+            ch = _json.load(fh)
+        prices = {c["sku"]: c["value"] for c in ch["changes"] if c["field"] == "price"}
+        check(prices == {"KP1": "4.99", "KP2": "12.49"}, f"change file prices {prices}")
+        check(any("held KP3" in m for m in said), f"the held card is not named: {said}")
+
+        # Reopening keeps the work.
+        tab.batch = None
+        tab.load(job_path)
+        wait(lambda: tab.batch is not None)
+        check(tab._row("KP2")["price"] == 1249, "work lost on reopening")
+    finally:
+        house_api.price_cards, house_api.reprice, house_api.list_rules = real
+        messagebox.askyesno, messagebox.showinfo, messagebox.showerror = real_mb
+        root.destroy()
+
+
 def review_panel_checks(work):
     """Grading on the Condition tab writes the review sheet and the library."""
     import tkinter as tk
@@ -874,6 +1000,7 @@ def window_checks():
     chart_hover_checks()
     review_panel_checks(tempfile.mkdtemp(prefix="cc-panel-"))
     cu_tab_checks(tempfile.mkdtemp(prefix="cc-cutab-"))
+    price_batch_checks(tempfile.mkdtemp(prefix="cc-pricebatch-"))
     grade_undo_checks(tempfile.mkdtemp(prefix="cc-gundo-"))
     from cardcropper import gui, guide, ui, updater
     import cardcropper.shell as shell_mod

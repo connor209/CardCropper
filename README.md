@@ -782,7 +782,52 @@ such as a World Championship deck card matched to the set print). Nothing is
 switched from the scans alone — in the 21 Nov 2026 audit, 24 of 69
 scan-based reverse calls were wrong.
 
-### 5. Price and report (Batch & price tab, `--cli price`, `--cli report`)
+### 5. Price batches (the Price batches page)
+
+**This is the way to price a CardUploader batch now.** Pick a job — any saved
+under the Batches folder — and **£ Price batch**. Every card goes to Comp
+Finder's house route (`/api/batch-comps`, fields form, depth 3), which does
+all of the deciding: its sale filter, the full search ladder (exact, no set,
+no printing words, unpadded number, numerator only, set code, no language
+word), the language and lot rules, **your rules for a card**, the house price
+(p40 of UK sales with postage capped at £4, the lowest under four, the
+.49/.99 ladder off the game's floor, the condition step) and a decision. Your
+grades from Grade by eye are the condition each card is priced at, after the
+listing rules (vintage NM lists as LP). Nothing here decides whether a sale
+counts, so a rule fixed in Comp Finder is fixed here on the next run.
+
+Then work the list, card by card or in bulk:
+
+- **Check first** — a rise on under four sales, a big move, a wide spread,
+  nothing found. Select a card: every sale the searches found is listed,
+  counted or left out and why. Double-click a sale to tick or untick it as the
+  card; Comp Finder works the price over your picks, and **Use this price**
+  takes it. Or type a price. Or **✓ Checked** if the figure stands.
+- **＋ Rule for this card…** — "these sales aren't this card" (stamped,
+  graded, lots, another language or printing, words you choose), kept in Comp
+  Finder and applied wherever the card is priced. The card is priced again at
+  once, from cache.
+- **👍 / 👎** — told to Comp Finder as evidence for future rule changes. A
+  vote moves no price.
+- **Selected ▾** — on the selected cards that are on screen: price from sold
+  comps, ± %, one price, round up to .49/.99, keep CardUploader's price, mark
+  checked.
+- **Count every language / Count overseas sellers** — per batch. Changing
+  either drops the comps (they were for the other choice) and keeps your
+  prices.
+
+A price you typed or set from picks is never overwritten by pricing again; new
+sales drop old picks and Checked marks. The batch is kept beside the job as
+`pricebatch-<job>.json` and saved after every change, so it survives the
+window closing. **Write change file** sends only Ready and Checked prices that
+differ from CardUploader's, plus your grades and variant decisions, and names
+every card it held. (`--cli changes <job> --price-batch pricebatch-<job>.json`
+does the same.)
+
+Needs the Comp Finder sign-in (Tools → Comp Finder sign-in…) and a Comp Finder
+deploy that has `/api/price-rules` and `/api/price-feedback`.
+
+### 5b. Price and report (older: title form, rules applied here) (Batch & price tab, `--cli price`, `--cli report`)
 
 Prices come from eBay UK sold comps through Comp Finder (`POST
 /api/batch-comps`, title form, 35 cards a call). It signs in with your Comp

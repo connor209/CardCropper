@@ -440,7 +440,11 @@ class CardUploaderTab(ttk.Frame):
                             ("--variants", f"variant-queue-{name}.csv")):
             if os.path.exists(os.path.join(folder, fname)):
                 argv += [flag, os.path.join(folder, fname)]
-        if os.path.exists(os.path.join(folder, f"priced-{name}.json")):
+        # A batch priced on the Price batches page wins over an older Price & report.
+        pb = os.path.join(folder, f"pricebatch-{name}.json")
+        if os.path.exists(pb):
+            argv += ["--price-batch", pb]
+        elif os.path.exists(os.path.join(folder, f"priced-{name}.json")):
             argv += ["--pricing", folder]
         if "--grades" not in argv and len(argv) == 1:
             messagebox.showinfo("Write change file", "Nothing to write yet: this job has no "

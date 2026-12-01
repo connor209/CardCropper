@@ -12,15 +12,15 @@ A tip names the control's effect and, where it matters, what it will NOT do
 
 #: Pages that are one big workspace: their guide starts shut (F1 opens it).
 GUIDE_CLOSED = {"grade", "variants", "prices", "lookup", "library", "terapeak",
-                "carduploader"}
+                "carduploader", "pricebatch"}
 
 #: (group, [page keys]) — the sidebar, in the order the work is done.
 GROUPS = (
     ("", ("home", "batches")),
     ("1 · Scan", ("folders", "split", "crop")),
     ("2 · Grade", ("condition", "grade", "library")),
-    ("3 · List & price", ("carduploader", "variants", "lookup", "prices", "terapeak",
-                          "batch")),
+    ("3 · List & price", ("carduploader", "pricebatch", "variants", "lookup", "prices",
+                          "terapeak", "batch")),
 )
 
 PAGES = {
@@ -192,6 +192,30 @@ its variant was checked.
 
 Price to move lists the cards whose house price differs; double-click a card for its sold
 prices on Market. Read-only: changes still go through the change file and the extension."""),
+
+    "pricebatch": dict(
+        label="Price batches", icon="£",
+        title="Price batches",
+        lead="A CardUploader job priced as one batch by Comp Finder's house rules — every sale behind every price.",
+        guide="""\
+1. Pick a batch — any CardUploader job saved under the Batches folder (CardUploader jobs…
+   fetches more). Your grades from Grade by eye are the condition each card is priced at.
+2. £ Price batch. Comp Finder prices every card: its sale filter, the full search ladder
+   (exact, no set, no printing words, number only…), your rules for a card, the house
+   price (p40 of UK sales with postage capped, the .49/.99 ladder, the condition step) and a
+   decision. Six cards a minute or so when nothing is cached; it saves as answers land.
+3. Work the list. Check first = a rise on few sales, a big move, a wide spread or nothing
+   found. Select a card: every sale found is listed, counted or left out and why.
+   Double-click a sale to tick it as the card or not — Comp Finder works the price over your
+   picks — then Use this price. Or type a price. Or ✓ Checked if the figure stands.
+   ＋ Rule for this card… keeps "these sales aren't this card" in Comp Finder for good.
+4. Selected ▾ edits the selected cards that are on screen: price from sold comps, ± %, one
+   price, round up to .49/.99, keep CardUploader's price, mark checked.
+5. Write change file — the Ready and Checked prices that differ from CardUploader's, with
+   your grades and variant decisions — then the extension's Apply a change file.
+
+A price you typed is never overwritten by pricing again; new sales drop old picks and
+Checked marks, since those were about the old sales."""),
 
     "terapeak": dict(
         label="Terapeak checks", icon="✓",

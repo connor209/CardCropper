@@ -184,7 +184,7 @@ def local_jobs(root=None, recent=None):
     if root and os.path.isdir(root):
         for dirpath, names in pipeline._walk(root):              # noqa: SLF001
             for n in names:
-                if n.endswith(".json") and not n.startswith(("manifest-", "priced-",
+                if n.endswith(".json") and not n.startswith(("manifest-", "priced-", "pricebatch-",
                                                               "changes-")):
                     add(os.path.join(dirpath, n))
     for p in (folders.recent("variants") if recent is None else recent):
