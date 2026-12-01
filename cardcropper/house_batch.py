@@ -170,7 +170,7 @@ def listing_conditions(job, final, game, capped=False):
     return out
 
 
-def row_from_card(c, game, language, condition=None):
+def row_from_card(c, game, language, condition=None, variant=None):
     imgs = c.get("imageUrls") or {}
     title = str(c.get("title") or "")
     name = str(c.get("cardName") or c.get("name") or "").strip() or name_from_title(title)
@@ -181,8 +181,11 @@ def row_from_card(c, game, language, condition=None):
         "name_guessed": not (c.get("cardName") or c.get("name")),
         "number": str(c.get("cardnumber") or c.get("cardNumber") or c.get("number") or ""),
         "set": str(c.get("setName") or c.get("set") or ""),
-        "variant": " ".join(filter(None, [str(c.get("variant") or ""),
-                                          str(c.get("finish") or "")])).strip(),
+        # The printing a person chose (Grade by eye or Variants) wins over
+        # CardUploader's: the card is priced as what it will be listed as.
+        "variant": (variant or " ".join(filter(None, [str(c.get("variant") or ""),
+                                                      str(c.get("finish") or "")]))).strip(),
+        "variant_chosen": bool(variant) and variant != (c.get("variant") or ""),
         "year": str(c.get("year") or ""),
         "game": game,
         "language": language,
@@ -204,12 +207,15 @@ def row_from_card(c, game, language, condition=None):
     }
 
 
-def new_batch(job, job_path="", grades=None, settings=None):
-    """A fresh batch from a job; `grades` is {sku: listing condition}."""
+def new_batch(job, job_path="", grades=None, settings=None, printings=None):
+    """
+    A fresh batch from a job; `grades` is {sku: listing condition} and
+    `printings` {sku: the printing a person chose} (variants.chosen_variants).
+    """
     game, language = game_of(job), language_of(job)
-    grades = grades or {}
-    rows = [row_from_card(c, game, language, grades.get(c.get("sku"))) for c in variants.job_cards(job)
-            if c.get("sku")]
+    grades, printings = grades or {}, printings or {}
+    rows = [row_from_card(c, game, language, grades.get(c.get("sku")), printings.get(c.get("sku")))
+            for c in variants.job_cards(job) if c.get("sku")]
     s = {"any_language": False, "overseas": False, "depth": 3}
     s.update(settings or {})
     return {"version": VERSION, "kind": KIND, "jobId": job.get("jobId") or "",
@@ -218,15 +224,16 @@ def new_batch(job, job_path="", grades=None, settings=None):
             "settings": s, "rows": rows, "log": []}
 
 
-def merge_job(batch, job, grades=None):
+def merge_job(batch, job, grades=None, printings=None):
     """
     The job fetched again: CardUploader's own fields refresh (title, price,
     listed, the grade), every row's work stays, a new card is added and a card
     the job no longer has is dropped and named. Returns (batch, added, gone).
     """
-    grades = grades or {}
+    grades, printings = grades or {}, printings or {}
     by_sku = {r["sku"]: r for r in batch["rows"]}
-    fresh = [row_from_card(c, batch["game"], batch["language"], grades.get(c.get("sku")))
+    fresh = [row_from_card(c, batch["game"], batch["language"], grades.get(c.get("sku")),
+                           printings.get(c.get("sku")))
              for c in variants.job_cards(job) if c.get("sku")]
     rows, added = [], []
     for f in fresh:
@@ -236,9 +243,13 @@ def merge_job(batch, job, grades=None):
             added.append(f["sku"])
             continue
         keep = dict(old)
-        for k in ("title", "name", "name_guessed", "number", "set", "variant", "year",
-                  "current", "listed", "inventory_id", "image", "image_db"):
-            keep[k] = f[k]
+        for k in ("title", "name", "name_guessed", "number", "set", "year",
+                  "current", "listed", "inventory_id", "image", "image_db", "variant_chosen"):
+            keep[k] = f.get(k)
+        if f["variant"] != old.get("variant"):
+            # Another printing is another card: its comps were for the old one.
+            keep["variant"] = f["variant"]
+            keep = _drop_comps(keep)
         if f["graded"] and f["condition"] != old.get("condition"):
             # A new grade is a different product: its comps were for the old one.
             keep.update(condition=f["condition"], graded=True)

@@ -96,16 +96,73 @@ def build_queue(job, wotc_front_hint=None):
             hint = f"title says '{m.group(0)}' but matched to {set_name} — HOLD?"
         if wotc_front_hint:
             hint = hint or (wotc_front_hint(c) or "")
-        imgs = c.get("imageUrls") or {}
-        rows.append({
-            "sku": c.get("sku", ""), "inventoryId": c.get("inventoryId", ""),
-            "title": title, "cardName": c.get("cardName", ""), "setName": set_name,
-            "cardnumber": c.get("cardnumber", ""), "variant": c.get("variant", ""),
-            "variants": " | ".join(names), "special": " ".join(special),
-            "status": c.get("status", ""), "year": c.get("year", ""),
-            "front": imgs.get("front", ""), "catalog_image": c.get("databaseImageUrl", ""),
-            "hint": hint, "decision": "", "target_variant": "", "note": ""})
+        rows.append(queue_row(c, hint=hint))
     return rows
+
+
+def queue_row(c, hint=""):
+    """One card's row in a variant queue, undecided."""
+    names = variants_of(c)
+    imgs = c.get("imageUrls") or {}
+    return {
+        "sku": c.get("sku", ""), "inventoryId": c.get("inventoryId", ""),
+        "title": c.get("title") or "", "cardName": c.get("cardName", ""),
+        "setName": c.get("setName") or "", "cardnumber": c.get("cardnumber", ""),
+        "variant": c.get("variant", ""), "variants": " | ".join(names),
+        "special": " ".join(special_of(names)), "status": c.get("status", ""),
+        "year": c.get("year", ""), "front": imgs.get("front", ""),
+        "catalog_image": c.get("databaseImageUrl", ""),
+        "hint": hint, "decision": "", "target_variant": "", "note": ""}
+
+
+def queue_path(job_path, job):
+    name = job.get("jobName") or job.get("jobId") or "job"
+    return os.path.join(os.path.dirname(os.path.abspath(job_path)), f"variant-queue-{name}.csv")
+
+
+def chosen_variants(job_path, job):
+    """
+    {sku: variant} for every card a person has decided the printing of — a
+    switch to another printing, or the one it has confirmed. Read by the
+    pricing pages, so a card is priced as the printing it will be listed as.
+    """
+    path = queue_path(job_path, job)
+    if not os.path.exists(path):
+        return {}
+    out = {}
+    for r in read_queue(path):
+        d = (r.get("decision") or "").strip()
+        if d == "switch" and (r.get("target_variant") or "").strip():
+            out[r["sku"]] = r["target_variant"].strip()
+        elif d == "correct":
+            out[r["sku"]] = r.get("variant", "")
+    return out
+
+
+def choose_variant(job_path, job, card, target, note="chosen in Grade by eye"):
+    """
+    Record the printing a card should be listed as in the job's variant queue —
+    the same file the Variants page writes, so the change file switches it.
+    The card's own printing records "correct"; any other "switch". Returns the
+    row as it was before (None if the card had none), for undo.
+    """
+    path = queue_path(job_path, job)
+    rows = read_queue(path) if os.path.exists(path) else []
+    sku = card.get("sku", "")
+    i = next((n for n, r in enumerate(rows) if r.get("sku") == sku), None)
+    before = dict(rows[i]) if i is not None else None
+    row = dict(rows[i]) if i is not None else queue_row(card)
+    current = (card.get("variant") or "").strip()
+    if not target or target == current:
+        row.update(decision="correct", target_variant="", note=note)
+    else:
+        row.update(decision="switch", target_variant=target, note=note)
+    if i is None:
+        rows.append(row)
+    else:
+        rows[i] = row
+    write_queue(rows, path)
+    return before
 
 
 def write_queue(rows, path):

@@ -176,6 +176,7 @@ class EyeGrader(tk.Toplevel):
         self.others = {s: g for s, (g, _, _) in grading.final_grades(
             [r for r in grading.read_grades(self.path) if r.get("source") != SOURCE]).items()}
         self.undo_stack = []
+        self.chosen = variants.chosen_variants(job_path, job)   # sku -> printing decided
         self.images = {}            # src -> PIL image (or None when it failed)
         self.events = queue.Queue()
         self.photos = {}
@@ -236,12 +237,30 @@ class EyeGrader(tk.Toplevel):
                        "HOLD": "Do not list yet: a rescan, a wrong card, a doubt"}[g]
                    + f". Key {k}: saves and moves on.")
         self.now = ttk.Label(side, style="Muted.TLabel")
-        self.now.grid(row=4, column=0, sticky="w", pady=(2, 8))
+        self.now.grid(row=4, column=0, sticky="w", pady=(2, 4))
+
+        # The printings CardUploader's catalogue has for this card (its skus[]):
+        # choosing another records a switch in the job's variant queue, the
+        # file the Variants page writes, so the change file carries it.
+        vrow = ttk.Frame(side)
+        vrow.grid(row=5, column=0, sticky="ew", pady=(0, 8))
+        vrow.columnconfigure(1, weight=1)
+        ttk.Label(vrow, text="Variant", style="Small.TLabel").grid(row=0, column=0, padx=(0, 6))
+        self.variant_var = tk.StringVar()
+        self.variant_box = ttk.Combobox(vrow, textvariable=self.variant_var, state="readonly")
+        self.variant_box.grid(row=0, column=1, sticky="ew")
+        self.variant_box.bind("<<ComboboxSelected>>", lambda _e: self.set_variant())
+        ui.tip(self.variant_box, "Every printing CardUploader's catalogue has for this card. "
+                                 "Pick the one in your hand: a different one is switched in "
+                                 "CardUploader by the change file (the extension shows it "
+                                 "before Apply), and Price batches prices it as that printing.")
+        self.variant_note = ttk.Label(side, style="Muted.TLabel", wraplength=300, justify="left")
+        self.variant_note.grid(row=6, column=0, sticky="w", pady=(0, 6))
 
         ttk.Label(side, text="Flaw note (optional)", style="Small.TLabel").grid(
-            row=5, column=0, sticky="w")
+            row=7, column=0, sticky="w")
         note = ttk.Frame(side)
-        note.grid(row=6, column=0, sticky="ew")
+        note.grid(row=8, column=0, sticky="ew")
         note.columnconfigure(0, weight=1)
         self.note_var = tk.StringVar()
         self.note = ttk.Entry(note, textvariable=self.note_var)
@@ -257,11 +276,11 @@ class EyeGrader(tk.Toplevel):
         self.only_var = tk.BooleanVar(value=True)
         cb = ttk.Checkbutton(side, text="Move on to the next ungraded card",
                              variable=self.only_var)
-        cb.grid(row=7, column=0, sticky="w", pady=(10, 0))
+        cb.grid(row=9, column=0, sticky="w", pady=(10, 0))
         ui.tip(cb, "After a grade, skip the cards already graded. Off: just the next card.")
 
         nav = ttk.Frame(side)
-        nav.grid(row=8, column=0, sticky="ew", pady=(10, 0))
+        nav.grid(row=10, column=0, sticky="ew", pady=(10, 0))
         for text, cmd, tiptext in (("◀ Back", lambda: self._nav(-1), "Previous card (←)."),
                                    ("Skip ▶", lambda: self._nav(1), "Next card, no grade (→)."),
                                    ("Undo", self.undo, "Take back the last grade (Ctrl+Z).")):
@@ -269,17 +288,17 @@ class EyeGrader(tk.Toplevel):
             b.pack(side="left", padx=(0, 4))
             ui.tip(b, tiptext)
         self.status = ttk.Label(side, wraplength=300, justify="left")
-        self.status.grid(row=9, column=0, sticky="w", pady=(10, 0))
+        self.status.grid(row=11, column=0, sticky="w", pady=(10, 0))
 
         ttk.Label(side, text="Catalogue", style="Small.TLabel").grid(
-            row=10, column=0, sticky="w", pady=(12, 0))
+            row=12, column=0, sticky="w", pady=(12, 0))
         self.cat = tk.Canvas(side, width=150, height=210, background="#121212",
                              highlightthickness=0)
-        self.cat.grid(row=11, column=0, sticky="w")
+        self.cat.grid(row=13, column=0, sticky="w")
         ui.tip(self.cat, "CardUploader's catalogue picture, to check it is the right card.")
         ttk.Label(side, style="Muted.TLabel", wraplength=300, justify="left",
                   text="Keys 1-6 grade · ← → move · Ctrl+Z undo · click a picture to "
-                       "zoom").grid(row=12, column=0, sticky="w", pady=(12, 0))
+                       "zoom").grid(row=14, column=0, sticky="w", pady=(12, 0))
 
     # ------------------------------------------------------------ moving
 
@@ -314,6 +333,7 @@ class EyeGrader(tk.Toplevel):
         self.note_var.set(note)
         self.now.configure(text=f"Graded here: {g}" if g else "Not graded here yet",
                            foreground=ui.GRADE_COLOURS.get(g, ui.C["muted"]))
+        self._show_variant(c)
         self._progress()
         src = self._sources(c)
         for face in ("front", "back", "catalogue"):
@@ -325,6 +345,48 @@ class EyeGrader(tk.Toplevel):
         if self.index + 1 < len(self.cards):
             for s in self._sources(self.cards[self.index + 1]).values():
                 self._want(s)
+
+    # ------------------------------------------------------------ printing
+
+    def _show_variant(self, c):
+        names = variants.variants_of(c)
+        current = (c.get("variant") or "").strip()
+        chosen = self.chosen.get(c.get("sku", ""))
+        self.variant_box.configure(values=names,
+                                   state="readonly" if len(names) > 1 else "disabled")
+        self.variant_var.set(chosen or current)
+        if len(names) < 2:
+            text = "The only printing CardUploader has for this card." if names else \
+                "CardUploader gave no printings for this card."
+        elif chosen and chosen != current:
+            text = f"Switching from {current or 'none'} to {chosen} — goes in the change file."
+        elif chosen:
+            text = f"{current} confirmed."
+        else:
+            text = f"CardUploader has it as {current or 'no printing'}; {len(names)} to choose from."
+        self.variant_note.configure(text=text, foreground=ui.C["warn"] if chosen and chosen != current
+                                    else ui.C["muted"])
+
+    def set_variant(self):
+        """The printing in your hand, recorded in the job's variant queue."""
+        if not self.cards:
+            return
+        c = self._card()
+        target = self.variant_var.get().strip()
+        try:
+            variants.choose_variant(self.job_path, self.job, c, target)
+        except PermissionError:
+            self.status.configure(foreground=ui.C["bad"],
+                                  text="Could not save the variant: its file is open in another "
+                                       "program (Excel?). Close it there and choose again.")
+            self._show_variant(c)
+            return
+        self.chosen[c.get("sku", "")] = target or (c.get("variant") or "")
+        self._show_variant(c)
+        self.status.configure(text=f"{c.get('sku')}: variant {target}", foreground=ui.C["ok"])
+        if self.on_change:
+            self.on_change()
+        self.focus_set()                    # the grade keys work again straight away
 
     def _nav(self, step):
         if isinstance(self.focus_get(), (tk.Entry, ttk.Entry)):

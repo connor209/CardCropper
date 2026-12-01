@@ -142,6 +142,11 @@ class VariantTab(ttk.Frame):
                 if o:
                     r.update(decision=o.get("decision", ""),
                              target_variant=o.get("target_variant", ""), note=o.get("note", ""))
+            # A printing chosen elsewhere (Grade by eye) for a card with no
+            # special printing to check is kept, after the cards to check.
+            have = {r["sku"] for r in fresh}
+            fresh += [o for s_, o in old.items()
+                      if s_ not in have and (o.get("decision") or "").strip()]
         self.rows = fresh
         variants.write_queue(self.rows, self.queue_path)
         first = next((i for i, r in enumerate(self.rows) if not r["decision"]), 0)

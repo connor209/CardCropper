@@ -733,6 +733,51 @@ def price_batch_checks(work):
         root.destroy()
 
 
+def eye_variant_checks(work):
+    """Grade by eye offers CardUploader's printings and records the one chosen."""
+    import json as _json
+    import tkinter as tk
+    from cardcropper import eye_grade, folders, ui, variants
+
+    folder = os.path.join(work, "ev")
+    os.makedirs(folder)
+    skus = [{"variant": v, "condition": "Near Mint"} for v in ("Normal", "Reverse Holofoil")]
+    cards = [{"sku": "KV1", "title": "Card 1/100", "variant": "Normal", "condition": "NM",
+              "status": "listed", "inventoryId": "i1", "skus": skus, "imageUrls": {}},
+             {"sku": "KV2", "title": "Card 2/100", "variant": "Holofoil", "condition": "NM",
+              "skus": [{"variant": "Holofoil"}], "imageUrls": {}}]
+    job = {"jobName": "KV", "jobId": "jv", "results": {"cards": cards}}
+    job_path = os.path.join(folder, "job-KV.json")
+    with open(job_path, "w", encoding="utf-8") as fh:
+        _json.dump(job, fh)
+    folders.save_settings(grader="Tester")
+    changed = []
+    root = tk.Tk()
+    try:
+        ui.apply_theme(root)
+        win = eye_grade.EyeGrader(root, job_path, job, start_sku="KV1",
+                                  on_change=lambda: changed.append(1))
+        root.update()
+        check(list(win.variant_box.cget("values")) == ["Normal", "Reverse Holofoil"]
+              and win.variant_var.get() == "Normal", "printings not offered")
+        win.variant_var.set("Reverse Holofoil")
+        win.set_variant()
+        check(variants.chosen_variants(job_path, job) == {"KV1": "Reverse Holofoil"} and changed,
+              "the choice was not recorded")
+        check("Switching" in str(win.variant_note.cget("text")), "the switch is not said")
+        win.grade("LP")                                    # grading still works after
+        check(win.done["KV1"][0] == "LP" and win._card()["sku"] == "KV2", "grade after a variant")
+        check(str(win.variant_box.cget("state")) == "disabled", "one printing should not be offered")
+        win.go(0)
+        check(win.variant_var.get() == "Reverse Holofoil", "the choice is not shown on return")
+        win.destroy()
+        # The Variants page keeps it, though the card has no special printing to check.
+        rows = variants.read_queue(variants.queue_path(job_path, job))
+        check([r["sku"] for r in rows] == ["KV1"] and rows[0]["decision"] == "switch", rows)
+    finally:
+        root.destroy()
+
+
 def review_panel_checks(work):
     """Grading on the Condition tab writes the review sheet and the library."""
     import tkinter as tk
@@ -1024,6 +1069,7 @@ def window_checks():
     review_panel_checks(tempfile.mkdtemp(prefix="cc-panel-"))
     cu_tab_checks(tempfile.mkdtemp(prefix="cc-cutab-"))
     price_batch_checks(tempfile.mkdtemp(prefix="cc-pricebatch-"))
+    eye_variant_checks(tempfile.mkdtemp(prefix="cc-eyevariant-"))
     grade_undo_checks(tempfile.mkdtemp(prefix="cc-gundo-"))
     from cardcropper import gui, guide, ui, updater
     import cardcropper.shell as shell_mod

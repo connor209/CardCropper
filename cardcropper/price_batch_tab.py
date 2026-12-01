@@ -367,17 +367,18 @@ class PriceBatchTab(ttk.Frame):
             try:
                 job = variants.load_job(path)
                 grades = self._grades(path, job)
+                printings = variants.chosen_variants(path, job)
                 bpath = hb.path_for(path, job.get("jobName") or "")
                 note = ""
                 if os.path.exists(bpath):
                     batch = hb.load(bpath)
-                    batch, added, gone = hb.merge_job(batch, job, grades)
+                    batch, added, gone = hb.merge_job(batch, job, grades, printings)
                     if added or gone:
                         note = (f"{len(added)} new card(s) added" if added else "") + \
                                (("; " if added else "") + f"{len(gone)} card(s) no longer in "
                                 f"the job: {', '.join(gone[:6])}" if gone else "")
                 else:
-                    batch = hb.new_batch(job, path, grades)
+                    batch = hb.new_batch(job, path, grades, printings=printings)
                 batch["job_path"] = path
                 hb.save(batch, bpath)
                 self.events.put(("batch", (path, job, batch, bpath, note)))
@@ -548,6 +549,7 @@ class PriceBatchTab(ttk.Frame):
         comp_p, comp_n, picked, counted = hb.comps_shown(r)
         lines = [f"{r['name'] or '?'} · {r['number'] or 'no number'} · {r['set'] or 'no set'}"
                  + (f" · {r['variant']}" if r['variant'] else "")
+                 + (" (your choice)" if r.get("variant_chosen") else "")
                  + f" · {r['condition']}" + (" (your grade)" if r.get("graded") else ""),
                  f"CardUploader: {_p(r.get('current')) or '—'}"
                  + (" · LISTED — a change pushes to eBay" if r.get("listed") else "")]

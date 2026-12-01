@@ -207,6 +207,15 @@ listed value, grades, cards to reprice and variant decisions; filter to
 listed, price-to-move or not-graded cards. Pick a card for your scan beside
 the catalogue picture, and **Sold prices**, **Card lookup** or **eBay ↗**.
 **Grade by eye…** grades the job a card at a time: front and back large (the batch's own scans when its manifest is beside the job, otherwise CardUploader's images; click to zoom), keys **1-6** for NM/LP/MP/HP/DMG/HOLD save and move to the next ungraded card, an optional flaw note, ← → to move, Ctrl+Z to undo. Grades go to `grades-<job>.csv` beside the job — so Batch & price prices at that condition and the change file carries it — and to the grade library. Keying a card again replaces its earlier eye grade; a note mentioning a crease is refused above HP. The grader name is asked once per computer.
+
+The **Variant** box under the grade keys lists every printing CardUploader's
+catalogue has for the card (its `skus[]`), set to the one it has now. Pick the
+one in your hand: a different printing is recorded as a switch in
+`variant-queue-<job>.csv`, the file the Variants page writes, so **Write change
+file** switches it in CardUploader (the extension shows it before Apply), and
+**Price batches** prices the card as that printing. Picking its own printing
+again confirms it and sends nothing. The Variants page keeps these choices
+alongside the special printings it checks.
 **Write change file** (same page) turns the job's grades — and its house prices and variant decisions, when it has them — into `changes-<job>.json` beside the job, ready for the extension's **Apply a change file**.
 Jobs come from every `job-<batch>.json` under the Batches folder;
 **CardUploader jobs…** fetches new ones. It is read-only: changes still go
@@ -792,7 +801,8 @@ no printing words, unpadded number, numerator only, set code, no language
 word), the language and lot rules, **your rules for a card**, the house price
 (p40 of UK sales with postage capped at £4, the lowest under four, the
 .49/.99 ladder off the game's floor, the condition step) and a decision. Your
-grades from Grade by eye are the condition each card is priced at, after the
+grades from Grade by eye are the condition each card is priced at, and a
+printing chosen there (or on Variants) is the printing it is priced as, after the
 listing rules (vintage NM lists as LP). Nothing here decides whether a sale
 counts, so a rule fixed in Comp Finder is fixed here on the next run.
 
@@ -807,6 +817,10 @@ Then work the list, card by card or in bulk:
   graded, lots, another language or printing, words you choose), kept in Comp
   Finder and applied wherever the card is priced. The card is priced again at
   once, from cache.
+- **Pictures** — the card panel shows your scan, CardUploader's catalogue
+  picture and the sold listing selected below, side by side. Comp Finder's
+  sales carry no picture, so the sale's is read off its eBay page once and
+  remembered (as on the Market page). Click one to open it large.
 - **👍 / 👎** — told to Comp Finder as evidence for future rule changes. A
   vote moves no price.
 - **Selected ▾** — on the selected cards that are on screen: price from sold

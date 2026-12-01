@@ -190,6 +190,47 @@ def model_checks(work):
     check(srv["comps"]["evidence"][0]["counted"] is True, "evidence counted")
 
 
+def variant_checks(work):
+    """A printing chosen for a card: kept in the variant queue, carried to the change file, priced as."""
+    j = job()
+    j["results"]["cards"][1]["skus"] = [{"variant": v, "condition": "Near Mint"}
+                                        for v in ("Normal", "Reverse Holofoil")]
+    job_path = os.path.join(work, "job-KQ.json")
+    card = j["results"]["cards"][1]
+    check(variants.variants_of(card) == ["Normal", "Reverse Holofoil"], "printings off skus[]")
+    check(variants.chosen_variants(job_path, j) == {}, "nothing chosen yet")
+    before = variants.choose_variant(job_path, j, card, "Reverse Holofoil")
+    check(before is None, "a new queue row")
+    check(variants.chosen_variants(job_path, j) == {"KQ2": "Reverse Holofoil"}, "switch recorded")
+    rows = variants.read_queue(variants.queue_path(job_path, j))
+    vc, holds, undecided = variants.queue_changes(rows)
+    check(len(vc) == 1 and vc[0]["value"] == "Reverse Holofoil" and vc[0]["old"] == "Normal"
+          and vc[0]["listed"], f"variant change {vc}")
+    # Choosing it back confirms the card's own printing: no change.
+    variants.choose_variant(job_path, j, card, "Normal")
+    rows = variants.read_queue(variants.queue_path(job_path, j))
+    check(len(rows) == 1 and rows[0]["decision"] == "correct", f"one row, confirmed: {rows}")
+    check(variants.queue_changes(rows)[0] == [], "a confirmed printing sends nothing")
+    variants.choose_variant(job_path, j, card, "Reverse Holofoil")
+
+    # Priced as the printing chosen; a new choice drops the old comps, keeps a typed price.
+    printings = variants.chosen_variants(job_path, j)
+    b = hb.new_batch(j, job_path, printings=printings)
+    r = [x for x in b["rows"] if x["sku"] == "KQ2"][0]
+    check(r["variant"] == "Reverse Holofoil" and r["variant_chosen"], f"priced as chosen: {r}")
+    check(hb.card_for_row(r, b["settings"])["variant"] == "Reverse Holofoil", "sent as chosen")
+    b = hb.apply_results(b, {"KQ2": answer("KQ2", 599), "KQ1": answer("KQ1", 499)})
+    b = hb.set_price(b, "KQ1", 650)
+    b2, _, _ = hb.merge_job(b, j, printings={})
+    r2 = {x["sku"]: x for x in b2["rows"]}
+    check(r2["KQ2"]["variant"] == "Normal" and r2["KQ2"]["comps"] is None
+          and r2["KQ2"]["price"] is None, "another printing drops its comps and comps price")
+    b3, _, _ = hb.merge_job(b, j, printings={"KQ1": "Reverse Holofoil", "KQ2": "Reverse Holofoil"})
+    r3 = {x["sku"]: x for x in b3["rows"]}
+    check(r3["KQ1"]["price"] == 650 and r3["KQ1"]["comps"] is None, "a typed price stays")
+    check(r3["KQ2"]["comps"] is not None, "an unchanged printing keeps its comps")
+
+
 def client_checks():
     calls = []
 
@@ -246,6 +287,7 @@ def main():
     work = tempfile.mkdtemp(prefix="cc-housebatch-")
     try:
         model_checks(work)
+        variant_checks(work)
         client_checks()
     finally:
         shutil.rmtree(work, ignore_errors=True)
