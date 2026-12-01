@@ -1019,4 +1019,14 @@ def main():
     sh_.add_tool("Update Cardmarket prices now", lambda: cardmarket.refresh_later(force=True))
     # The watch list checks itself once a week, in the background.
     root.after(4000, prices.auto_check_watch)
+    # Closing the app lets go of the job Price batches has open (claims.py),
+    # so the other computer is not warned about it until it goes stale.
+    def on_close():
+        page = sh_.objects.get("pricebatch")
+        try:
+            if page is not None:
+                page.on_exit()
+        finally:
+            root.destroy()
+    root.protocol("WM_DELETE_WINDOW", on_close)
     root.mainloop()

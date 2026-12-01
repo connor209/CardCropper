@@ -851,6 +851,31 @@ does the same.)
 Needs the Comp Finder sign-in (Tools → Comp Finder sign-in…) and a Comp Finder
 deploy that has `/api/price-rules` and `/api/price-feedback`.
 
+### Two computers: who has which job
+
+When two people grade and price on two computers (one Comp Finder sign-in,
+no shared folder), Comp Finder keeps a note of who is working on which
+CardUploader job, so nobody does a job twice without knowing:
+
+- **Opening a job claims it** for that stage: Grade by eye claims the
+  grading, Price batches the pricing. Grading one job while the other person
+  prices it is fine.
+- **The job lists say who has what**, on the CardUploader and Price batches
+  pages: "grading by Connor (23 of 50)", "priced by Connor ✓", "pricing left
+  by Connor (12 of 34)".
+- **Opening a job somebody else is working on asks first**: "Connor is
+  already grading LI on CONNOR-PC, 23 of 50 done (last active 14:02). Open it
+  anyway?" It never refuses.
+- **A stage is done** when every card is graded, or the change file is
+  written. Closing the window or the app before then leaves the job "left"
+  with its progress, and warns nobody. A claim nobody has touched for two
+  hours is "stale" and warns nobody either.
+
+The name shown is the grader name this computer was given (Grade by eye
+asks once); the computer's own name tells two people apart under one login.
+Needs Comp Finder's migration 051; until it is applied, everything works
+exactly as before, without the notes.
+
 ### 5b. Price and report (older: title form, rules applied here) (Batch & price tab, `--cli price`, `--cli report`)
 
 Prices come from eBay UK sold comps through Comp Finder (`POST

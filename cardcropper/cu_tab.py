@@ -205,7 +205,13 @@ class CardUploaderTab(ttk.Frame):
 
     def refresh_jobs(self):
         def run():
-            self.events.put(("jobs", cu_jobs.local_jobs()))
+            jobs = cu_jobs.local_jobs()
+            self.events.put(("jobs", jobs))
+            # Who is grading or pricing each job (claims.py), once Comp Finder answers.
+            from . import claims
+            by_job = claims.fetch([n for n, _, _ in jobs])
+            if by_job:
+                self.events.put(("claims", by_job))
         threading.Thread(target=run, daemon=True).start()
 
     def _fetch(self):
@@ -270,10 +276,12 @@ class CardUploaderTab(ttk.Frame):
         try:
             while True:
                 kind, payload = self.events.get_nowait()
-                if kind == "jobs":
+                if kind == "claims":
+                    self.claims = payload
+                    self._label_jobs()
+                elif kind == "jobs":
                     self.jobs = payload
-                    self.job_box.configure(values=[
-                        f"{n}   ·   {os.path.basename(os.path.dirname(p))}" for n, p, _ in payload])
+                    self._label_jobs()
                     here = [i for i, (_, p, _) in enumerate(payload) if self.job_path and
                             os.path.normcase(p) == os.path.normcase(os.path.abspath(self.job_path))]
                     if here:
@@ -297,6 +305,19 @@ class CardUploaderTab(ttk.Frame):
         except queue.Empty:
             pass
         self.after(150, self._poll)
+
+    def _label_jobs(self):
+        from . import claims
+        by_job = getattr(self, "claims", {}) or {}
+        labels = []
+        for n, p, _ in self.jobs:
+            who = claims.label(by_job.get(claims.job_key(n)))
+            labels.append(f"{n}   ·   {os.path.basename(os.path.dirname(p))}"
+                          + (f"   ·   {who}" if who else ""))
+        i = self.job_box.current()
+        self.job_box.configure(values=labels)
+        if 0 <= i < len(labels):
+            self.job_box.current(i)
 
     def _rows(self):
         return variants.job_cards(self.job or {})

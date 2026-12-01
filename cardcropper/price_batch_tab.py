@@ -26,7 +26,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
-from . import cu_jobs, folders, grading, house_api, house_batch as hb, market, ui, variants
+from . import claims, cu_jobs, folders, grading, house_api, house_batch as hb, market, ui, variants
 
 #: Rule kinds if Comp Finder cannot be asked (its own list wins when it answers).
 RULE_KINDS = (("stamped", "Stamped"), ("graded", "Graded / slab"), ("lot", "Lot / bundle"),
@@ -50,6 +50,10 @@ class PriceBatchTab(ttk.Frame):
     def __init__(self, master, actions=None):
         """`actions`: jobs(), market(title) — set by the window."""
         super().__init__(master, padding=10)
+        #: This page's claim on the job it has open (claims.py), and the Comp
+        #: Finder calls it uses — {get, post} in tests, Comp Finder otherwise.
+        self.claim = None
+        self.claims_api = {}
         self.grid(sticky="nsew")
         master.columnconfigure(0, weight=1)
         master.rowconfigure(0, weight=1)
@@ -315,7 +319,10 @@ class PriceBatchTab(ttk.Frame):
                         stages[path] = "?"
                 else:
                     stages[path] = "Not priced"
-            self.events.put(("jobs", (jobs, stages)))
+            self.events.put(("jobs", (jobs, stages, {})))
+            by_job = claims.fetch([n for n, _, _ in jobs], get=self.claims_api.get("get"))
+            if by_job:
+                self.events.put(("jobs", (jobs, stages, by_job)))
         threading.Thread(target=run, daemon=True).start()
 
     def refresh(self):
@@ -381,7 +388,8 @@ class PriceBatchTab(ttk.Frame):
                     batch = hb.new_batch(job, path, grades, printings=printings)
                 batch["job_path"] = path
                 hb.save(batch, bpath)
-                self.events.put(("batch", (path, job, batch, bpath, note)))
+                by_job = claims.fetch([job.get("jobName") or ""], get=self.claims_api.get("get"))
+                self.events.put(("batch", (path, job, batch, bpath, note, by_job)))
             except Exception as exc:                          # noqa: BLE001
                 self.events.put(("err", f"Could not open that job: {exc}"))
         threading.Thread(target=run, daemon=True).start()
@@ -407,6 +415,29 @@ class PriceBatchTab(ttk.Frame):
         self.batch = batch
         self._save()
         self._fill(keep_focus=keep_focus)
+        self._touch()
+
+    # ------------------------------------------------------------ who else
+
+    def _progress_counts(self):
+        t = hb.totals((self.batch or {}).get("rows") or [])
+        return t["priced"], t["cards"]
+
+    def _touch(self, force=False):
+        """Tell this job's claim how far pricing has got."""
+        if self.claim is not None and self.batch:
+            self.claim.update("working", *self._progress_counts(), force=force)
+
+    def on_exit(self):
+        """The app is closing: let the other computer know this job is free."""
+        if self.claim is not None and self.batch:
+            self.claim.release(*self._progress_counts(), wait=True)
+
+    def _release(self):
+        """Leaving a job before its change file is written: it shows how far it got, warns nobody."""
+        if self.claim is not None and self.batch:
+            self.claim.flush()
+            self.claim.release(*self._progress_counts())
 
     # ------------------------------------------------------------ pricing
 
@@ -886,6 +917,8 @@ class PriceBatchTab(ttk.Frame):
         path = os.path.join(folder, f"changes-{name or 'job'}.json")
         self.batch = hb.log(self.batch, "change file written")
         self._save()
+        if self.claim is not None:
+            self.claim.finish(*self._progress_counts())
         if messagebox.askyesno(
                 "Change file written",
                 out.getvalue().strip() + "\n\nNext, in Chrome: open this job on CardUploader → "
@@ -907,11 +940,15 @@ class PriceBatchTab(ttk.Frame):
 
     def _event(self, kind, payload):
         if kind == "jobs":
-            jobs, stages = payload
+            jobs, stages, by_job = payload
             self.jobs = jobs
-            self.job_box.configure(values=[
-                f"{n}   ·   {stages.get(p, '')}   ·   {os.path.basename(os.path.dirname(p))}"
-                for n, p, _ in jobs])
+            labels = []
+            for n, p, _ in jobs:
+                who = claims.label(by_job.get(claims.job_key(n)))
+                labels.append(f"{n}   ·   {stages.get(p, '')}"
+                              + (f"   ·   {who}" if who else "")
+                              + f"   ·   {os.path.basename(os.path.dirname(p))}")
+            self.job_box.configure(values=labels)
             here = [i for i, (_, p, _) in enumerate(jobs) if self.job_path and
                     os.path.normcase(p) == os.path.normcase(os.path.abspath(self.job_path))]
             if here:
@@ -922,13 +959,26 @@ class PriceBatchTab(ttk.Frame):
                 self.summary.configure(text="No saved jobs under the Batches folder yet — "
                                             "CardUploader jobs… to fetch one.")
         elif kind == "batch":
-            path, job, batch, bpath, note = payload
+            path, job, batch, bpath, note, by_job = payload
+            name = job.get("jobName") or ""
+            same_job = self.claim is not None and self.claim.key == claims.job_key(name)
+            msg = claims.warning(by_job.get(claims.job_key(name)), "pricing", name)
+            if msg and not same_job and not messagebox.askyesno("Already being priced", msg,
+                                                                parent=self):
+                self.state_lbl.configure(text=f"Not opened: {name} is being priced elsewhere.",
+                                         foreground=ui.C["warn"])
+                return
+            if self.claim is not None and not same_job:
+                self._release()
+            if not same_job:
+                self.claim = claims.Claim(name, "pricing", post=self.claims_api.get("post"))
             self.job_path, self.job, self.batch, self.batch_path = path, job, batch, bpath
             self.any_lang.set(batch["settings"].get("any_language", False))
             self.overseas.set(batch["settings"].get("overseas", False))
             self.focus_sku = None
             self.state_lbl.configure(text=note, foreground=ui.C["muted"])
             self._fill()
+            self._touch(force=True)
         elif kind == "rules":
             kinds, rules = payload
             if kinds:
@@ -940,6 +990,7 @@ class PriceBatchTab(ttk.Frame):
                 self.batch = hb.apply_results(self.batch, out)
                 self._save()
                 self._fill()
+                self._touch()
             self.progress.configure(value=done)
             self.state_lbl.configure(text=f"Priced {done} of {total}…")
         elif kind == "priced":

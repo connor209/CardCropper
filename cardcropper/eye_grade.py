@@ -22,11 +22,11 @@ import queue
 import threading
 
 import tkinter as tk
-from tkinter import simpledialog, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
-from . import conditioning, folders, grading, ui, variants
+from . import claims, conditioning, folders, grading, ui, variants
 
 SOURCE = "eye"
 KEYS = {"1": "NM", "2": "LP", "3": "MP", "4": "HP", "5": "DMG", "6": "HOLD"}
@@ -155,7 +155,7 @@ def _cached_path(src):
 
 
 class EyeGrader(tk.Toplevel):
-    def __init__(self, master, job_path, job, start_sku=None, on_change=None):
+    def __init__(self, master, job_path, job, start_sku=None, on_change=None, claims_api=None):
         super().__init__(master)
         self.title(f"Grade by eye — {job.get('jobName', '')}")
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
@@ -195,6 +195,20 @@ class EyeGrader(tk.Toplevel):
         self.bind("<Right>", lambda _e: self._nav(1))
         self.bind("<Control-z>", self.undo)
         self.focus_set()
+        # Who else is grading this job (claims.py): asked once the window is
+        # up, warned about, never refused. `claims_api` is {get, post} in tests.
+        api = claims_api or {}
+        self.claim = claims.Claim(job.get("jobName") or job.get("jobId") or "", "grading",
+                                  post=api.get("post"))
+        self.claim_ready = False
+        self.claim_events = queue.Queue()
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        names = [job.get("jobName") or job.get("jobId") or ""]
+        if api:
+            self.claim_events.put(claims.fetch(names, get=api.get("get")))
+        else:
+            threading.Thread(target=lambda: self.claim_events.put(claims.fetch(names)),
+                             daemon=True).start()
 
     # ------------------------------------------------------------ layout
 
@@ -433,7 +447,47 @@ class EyeGrader(tk.Toplevel):
             self.events.put((src, im))
         threading.Thread(target=run, daemon=True).start()
 
+    # ------------------------------------------------------------ who else
+
+    def _claim_checked(self, by_job):
+        msg = claims.warning(by_job.get(self.claim.key), "grading", self.claim.name)
+        if msg and not messagebox.askyesno("Already being graded", msg, parent=self):
+            self.close(release=False)
+            return
+        self.claim_ready = True
+        self._touch(force=True)
+
+    def _graded_count(self):
+        skus = {c.get("sku") for c in self.cards}
+        return len((set(self.done) | set(self.others)) & skus), len(skus)
+
+    def _touch(self, force=False):
+        """Tell the claim how far grading has got; every card graded finishes it."""
+        if not getattr(self, "claim_ready", False):
+            return
+        done, total = self._graded_count()
+        if total and done >= total:
+            self.claim.finish(done, total)
+        else:
+            self.claim.update("working", done, total, force=force)
+
+    def close(self, release=True):
+        """Closing before every card is graded leaves the job for the other person, with its progress."""
+        if release and getattr(self, "claim_ready", False):
+            self.claim.flush()
+            self.claim.release(*self._graded_count())
+        self.destroy()
+
     def _poll(self):
+        try:
+            while True:
+                self._claim_checked(self.claim_events.get_nowait())
+        except queue.Empty:
+            pass
+        except tk.TclError:
+            return                                          # closed while asking
+        if not self.winfo_exists():
+            return
         try:
             while True:
                 src, im = self.events.get_nowait()
@@ -555,6 +609,7 @@ class EyeGrader(tk.Toplevel):
         self.undo_stack.append((sku, self.index, old, self.done.get(sku)))
         self.done[sku] = (g, note)
         self._to_library(c, g, note)
+        self._touch()
         self.status.configure(text=f"Saved {sku}: {g}   (Ctrl+Z undoes)",
                               foreground=ui.GRADE_COLOURS.get(g, ui.C["ok"]))
         if self.on_change:
@@ -606,5 +661,6 @@ class EyeGrader(tk.Toplevel):
         if self.on_change:
             self.on_change()
         self.go(index)
+        self._touch(force=True)
         self.status.configure(text=f"Undone: {sku}. Key it again.", foreground=ui.C["warn"])
         return "break"

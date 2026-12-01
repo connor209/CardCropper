@@ -1525,6 +1525,8 @@ def main():
     cardmarket_smoke.main()
     from tests import house_batch_smoke
     house_batch_smoke.main()
+    from tests import claims_smoke
+    claims_smoke.main()
     from tests import window_smoke
     window_smoke.main()
 

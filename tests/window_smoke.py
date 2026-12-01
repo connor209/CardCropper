@@ -818,6 +818,98 @@ def eye_variant_checks(work):
         root.destroy()
 
 
+def claim_checks(work):
+    """Somebody else's live claim warns and asks; saying no opens nothing and claims nothing."""
+    import datetime as _dt
+    import json as _json
+    import time as _time
+    import tkinter as tk
+    from tkinter import messagebox
+    from cardcropper import claims, eye_grade, folders, ui
+    from cardcropper.price_batch_tab import PriceBatchTab
+
+    folder = os.path.join(work, "cl")
+    os.makedirs(folder)
+    cards = [{"sku": f"KC{i}", "title": f"Card{i} {i}/100", "cardName": f"Card{i}",
+              "cardnumber": f"{i}/100", "condition": "NM", "price": "2.49", "imageUrls": {}}
+             for i in (1, 2)]
+    job = {"jobName": "KC", "jobId": "jc", "results": {"cards": cards}}
+    job_path = os.path.join(folder, "job-KC.json")
+    with open(job_path, "w", encoding="utf-8") as fh:
+        _json.dump(job, fh)
+    folders.save_settings(grader="Tester", batches_root=os.path.join(work, "cl"), recent={})
+    now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    theirs = {stage: {"job_key": "KC", "stage": stage, "state": "working", "who": "Brother",
+                      "computer": "BRO-PC", "done_count": 1, "total_count": 2, "updated_at": now}
+              for stage in claims.STAGES}
+    sent = []
+    api = {"get": lambda p: {"ok": True, "claims": list(theirs.values())},
+           "post": lambda p, b: sent.append(b)}
+    asked, answer = [], [False]
+    real = messagebox.askyesno
+    messagebox.askyesno = lambda t, m, **k: asked.append(m) or answer[0]
+    root = tk.Tk()
+    try:
+        ui.apply_theme(root)
+
+        def pump(secs=0.5):
+            end = _time.time() + secs
+            while _time.time() < end:
+                root.update()
+                _time.sleep(0.02)
+
+        # Grade by eye: No closes the window and claims nothing.
+        win = eye_grade.EyeGrader(root, job_path, job, claims_api=api)
+        pump()
+        check(asked and "Brother is already grading KC" in asked[0], f"no warning: {asked}")
+        check(not win.winfo_exists() and not sent, "said no, yet it opened or claimed")
+        # Yes: claimed, grading moves it on, every card graded finishes it.
+        answer[0] = True
+        win = eye_grade.EyeGrader(root, job_path, job, claims_api=api)
+        pump()
+        check(win.winfo_exists() and sent and sent[-1]["state"] == "working"
+              and sent[-1]["stage"] == "grading" and sent[-1]["total"] == 2, f"not claimed: {sent}")
+        win.grade("NM")
+        win.claim.sent_at = 0
+        win.grade("LP")
+        check(sent[-1]["state"] == "done" and sent[-1]["done"] == 2, f"not finished: {sent[-1]}")
+        win.close()
+        check(sent[-1]["state"] == "done", "closing a finished job released it")
+        # A job left part-graded is released with its progress.
+        win = eye_grade.EyeGrader(root, job_path, dict(job, results={"cards": cards + [
+            dict(cards[0], sku="KC3")]}), claims_api=api)
+        pump()
+        win.close()
+        check(sent[-1]["state"] == "released" and sent[-1]["done"] == 2 and sent[-1]["total"] == 3,
+              f"not released: {sent[-1]}")
+
+        # Price batches: No leaves the job unopened; Yes claims it for pricing.
+        sent.clear()
+        asked.clear()
+        answer[0] = False
+        page = tk.Frame(root)
+        page.pack()
+        tab = PriceBatchTab(page)
+        tab.claims_api = api
+        tab.load(job_path)
+        pump(1.5)
+        check(asked and "already pricing KC" in asked[-1] and tab.batch is None and not sent,
+              f"price batch opened over a claim: {asked} {sent}")
+        answer[0] = True
+        tab.load(job_path)
+        pump(1.5)
+        check(tab.batch is not None and sent and sent[-1]["stage"] == "pricing"
+              and sent[-1]["state"] == "working" and sent[-1]["total"] == 2, f"pricing claim {sent}")
+        tab.on_exit()
+        check(sent[-1]["state"] == "released", "closing the app did not let go of the job")
+        labels = list(tab.job_box.cget("values"))
+        check(labels and "grading by Brother (1 of 2)" in labels[0]
+              and "pricing by Brother (1 of 2)" in labels[0], f"job list: {labels}")
+    finally:
+        messagebox.askyesno = real
+        root.destroy()
+
+
 def review_panel_checks(work):
     """Grading on the Condition tab writes the review sheet and the library."""
     import tkinter as tk
@@ -1110,6 +1202,7 @@ def window_checks():
     cu_tab_checks(tempfile.mkdtemp(prefix="cc-cutab-"))
     price_batch_checks(tempfile.mkdtemp(prefix="cc-pricebatch-"))
     eye_variant_checks(tempfile.mkdtemp(prefix="cc-eyevariant-"))
+    claim_checks(tempfile.mkdtemp(prefix="cc-claims-"))
     grade_undo_checks(tempfile.mkdtemp(prefix="cc-gundo-"))
     from cardcropper import gui, guide, ui, updater
     import cardcropper.shell as shell_mod
