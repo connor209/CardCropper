@@ -191,7 +191,8 @@ def row_from_card(c, game, language, condition=None):
         "current": pence(c.get("price")),
         "listed": (c.get("status") or "").lower() == "listed",
         "inventory_id": c.get("inventoryId") or "",
-        "image": imgs.get("front") or c.get("databaseImageUrl") or "",
+        "image": imgs.get("front") or "",
+        "image_db": c.get("databaseImageUrl") or "",
         "comps": None,
         "price": None,
         "price_source": None,
@@ -236,7 +237,7 @@ def merge_job(batch, job, grades=None):
             continue
         keep = dict(old)
         for k in ("title", "name", "name_guessed", "number", "set", "variant", "year",
-                  "current", "listed", "inventory_id", "image"):
+                  "current", "listed", "inventory_id", "image", "image_db"):
             keep[k] = f[k]
         if f["graded"] and f["condition"] != old.get("condition"):
             # A new grade is a different product: its comps were for the old one.

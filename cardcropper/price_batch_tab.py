@@ -24,6 +24,8 @@ import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from PIL import Image, ImageTk
+
 from . import cu_jobs, folders, grading, house_api, house_batch as hb, market, ui, variants
 
 #: Rule kinds if Comp Finder cannot be asked (its own list wins when it answers).
@@ -34,6 +36,10 @@ RULE_KINDS = (("stamped", "Stamped"), ("graded", "Graded / slab"), ("lot", "Lot 
 VOTE_REASONS = (("wrongCard", "Wrong card or printing in the sales"), ("tooHigh", "Too high"),
                 ("tooLow", "Too low"), ("thin", "Too few sales to trust"),
                 ("condition", "Condition not allowed for"), ("other", "Something else"))
+
+
+#: Thumbnail size on the card panel: three side by side fit its width.
+PIC = (118, 165)
 
 
 def _p(v):
@@ -188,7 +194,7 @@ class PriceBatchTab(ttk.Frame):
 
         right = ttk.Frame(pane, padding=(12, 0, 0, 0))
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(5, weight=1)
+        right.rowconfigure(6, weight=1)
         self.head = ttk.Label(right, style="Heading.TLabel", wraplength=380, justify="left",
                               text="Select a card")
         self.head.grid(row=0, column=0, sticky="w")
@@ -196,8 +202,29 @@ class PriceBatchTab(ttk.Frame):
                                text="")
         self.facts.grid(row=1, column=0, sticky="w", pady=(2, 6))
 
+        # Three pictures side by side: our copy, the catalogue's, and the sale
+        # selected below — so a sale can be checked against the card in hand.
+        pics = ttk.Frame(right)
+        pics.grid(row=2, column=0, sticky="w", pady=(0, 6))
+        self.pics, self.pic_urls, self.photos = {}, {}, {}
+        for i, (key, cap, tiptext) in enumerate((
+                ("scan", "Your scan", "This copy, as CardUploader has it. Click to open it large."),
+                ("catalogue", "Catalogue", "CardUploader's catalogue picture of the card it "
+                                           "matched: check it is the right card and printing."),
+                ("sale", "Selected sale", "The sold listing selected below, read off its eBay "
+                                          "page once and remembered. Click to open it large."))):
+            col = ttk.Frame(pics)
+            col.grid(row=0, column=i, padx=(0, 8), sticky="n")
+            ttk.Label(col, text=cap, style="Small.TLabel").pack(anchor="w")
+            c = tk.Canvas(col, width=PIC[0], height=PIC[1], background="#121212",
+                          highlightthickness=0, cursor="hand2")
+            c.pack()
+            c.bind("<Button-1>", lambda _e, k=key: self._open_pic(k))
+            ui.tip(c, tiptext)
+            self.pics[key] = c
+
         prow = ttk.Frame(right)
-        prow.grid(row=2, column=0, sticky="ew")
+        prow.grid(row=3, column=0, sticky="ew")
         ttk.Label(prow, text="Your price £").grid(row=0, column=0)
         self.price_var = tk.StringVar()
         pe = ttk.Entry(prow, textvariable=self.price_var, width=8)
@@ -215,7 +242,7 @@ class PriceBatchTab(ttk.Frame):
             b.grid(row=0, column=2 + i, padx=(0, 4))
             ui.tip(b, tiptext)
         vrow = ttk.Frame(right)
-        vrow.grid(row=3, column=0, sticky="w", pady=(6, 0))
+        vrow.grid(row=4, column=0, sticky="w", pady=(6, 0))
         for i, (text, cmd, tiptext) in enumerate((
                 ("👍", lambda: self.vote("up"), "This price is right — told to Comp Finder as "
                                                "evidence for future rule changes. It moves no price."),
@@ -233,20 +260,21 @@ class PriceBatchTab(ttk.Frame):
 
         self.sales_head = ttk.Label(right, style="Muted.TLabel", text="", wraplength=380,
                                     justify="left")
-        self.sales_head.grid(row=4, column=0, sticky="w", pady=(10, 2))
+        self.sales_head.grid(row=5, column=0, sticky="w", pady=(10, 2))
         swrap, self.sales = ui.tree(right, (
             ("pick", "✓", 28, {"anchor": "center"}), ("total", "Total", 62, {"anchor": "e"}),
             ("date", "Sold", 76), ("why", "Why not", 110), ("title", "Title", 240, {"stretch": True})),
             height=12)
-        swrap.grid(row=5, column=0, sticky="nsew")
+        swrap.grid(row=6, column=0, sticky="nsew")
         self.sales.tag_configure("out", foreground=ui.C["muted"])
         self.sales.bind("<Double-1>", lambda _e: self.toggle_pick())
         self.sales.bind("<space>", lambda _e: (self.toggle_pick(), "break")[1])
+        self.sales.bind("<<TreeviewSelect>>", lambda _e: self._sale_picture(), add="+")
         ui.tip(self.sales, "Every sale the searches found: counted first, then left out and why. "
                            "Double-click (or Space) to tick or untick a sale as this card — the "
                            "figure is worked again by Comp Finder's house rules.")
         srow = ttk.Frame(right)
-        srow.grid(row=6, column=0, sticky="w", pady=(6, 0))
+        srow.grid(row=7, column=0, sticky="w", pady=(6, 0))
         for i, (text, cmd, tiptext) in enumerate((
                 ("Tick / untick", self.toggle_pick, "Count this sale as the card, or not."),
                 ("Use this price", self.use_picks,
@@ -259,7 +287,7 @@ class PriceBatchTab(ttk.Frame):
             ui.tip(b, tiptext)
         self.search_lbl = ttk.Label(right, style="Small.TLabel", wraplength=380, justify="left",
                                     text="")
-        self.search_lbl.grid(row=7, column=0, sticky="w", pady=(8, 0))
+        self.search_lbl.grid(row=8, column=0, sticky="w", pady=(8, 0))
         pane.add(right, weight=2)
 
         def place(_e=None):
@@ -506,8 +534,16 @@ class PriceBatchTab(ttk.Frame):
             self.facts.configure(text="")
             self.sales_head.configure(text="")
             self.search_lbl.configure(text="")
+            self._pics_for = None
+            for k in self.pics:
+                self._picture(k, "", empty="")
             return
         self.head.configure(text=f"{r['sku']}  ·  {r['title']}")
+        if getattr(self, "_pics_for", None) != r["sku"]:
+            self._pics_for = r["sku"]
+            self._picture("scan", r.get("image") or "")
+            self._picture("catalogue", r.get("image_db") or "")
+            self._picture("sale", "", empty="select a sale")
         c = r.get("comps") or {}
         comp_p, comp_n, picked, counted = hb.comps_shown(r)
         lines = [f"{r['name'] or '?'} · {r['number'] or 'no number'} · {r['set'] or 'no set'}"
@@ -584,6 +620,67 @@ class PriceBatchTab(ttk.Frame):
         r = self._row(self.focus_sku)
         if r:
             self._change(hb.mark_checked(self.batch, [r["sku"]], not r.get("checked_at")))
+
+    # ------------------------------------------------------------ pictures
+
+    def _picture(self, key, url, empty="no picture", resolve=None):
+        """Draw `url` (or what `resolve()` finds, off the window's thread) in one slot."""
+        c = self.pics[key]
+        c.delete("all")
+        self.pic_urls[key] = url
+        if not url and resolve is None:
+            c.create_text(PIC[0] / 2, PIC[1] / 2, fill="#888", text=empty)
+            return
+        c.create_text(PIC[0] / 2, PIC[1] / 2, fill="#888", text="loading…")
+        ticket = object()
+        self._pic_ticket = getattr(self, "_pic_ticket", {})
+        self._pic_ticket[key] = ticket
+
+        def run():
+            img, found = None, url
+            try:
+                if resolve is not None:
+                    found = resolve()
+                if found:
+                    from .variant_tab import fetch_image
+                    img = fetch_image(found)
+                    img.thumbnail(PIC, Image.LANCZOS)
+            except Exception:                               # noqa: BLE001
+                img = None
+            self.events.put(("pic", (key, ticket, found, img)))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _show_pic(self, key, ticket, url, img):
+        if getattr(self, "_pic_ticket", {}).get(key) is not ticket:
+            return                                          # a newer picture was asked for
+        c = self.pics[key]
+        c.delete("all")
+        self.pic_urls[key] = url
+        if img is None:
+            c.create_text(PIC[0] / 2, PIC[1] / 2, fill="#888",
+                          text="no picture" if not url else "unavailable")
+            return
+        self.photos[key] = ImageTk.PhotoImage(img)
+        c.create_image(PIC[0] / 2, PIC[1] / 2, image=self.photos[key])
+
+    def _sale_picture(self):
+        r = self._row(self.focus_sku)
+        i = self._sale_index()
+        ev = ((r or {}).get("comps") or {}).get("evidence") or []
+        if r is None or i is None or i >= len(ev):
+            return
+        url = ev[i].get("url") or ""
+        if not url:
+            self._picture("sale", "", empty="no listing link")
+            return
+        # The listing's own page, read once and remembered (market.sqlite) —
+        # the same picture the Market page shows. A bigger size of it.
+        self._picture("sale", "", resolve=lambda: market.sized(market.listing_image(url), 500))
+
+    def _open_pic(self, key):
+        url = self.pic_urls.get(key) or ""
+        if url:
+            webbrowser.open(market.sized(url, 1600) if "ebayimg.com" in url else url)
 
     def _sale_index(self):
         sel = self.sales.selection() or ((self.sales.focus(),) if self.sales.focus() else ())
@@ -857,6 +954,8 @@ class PriceBatchTab(ttk.Frame):
                 self.state_lbl.configure(
                     text="Comp Finder can't keep rules yet (migration 050)." if res.get("missing")
                     else f"Rule not saved: {res.get('error')}", foreground=ui.C["bad"])
+        elif kind == "pic":
+            self._show_pic(*payload)
         elif kind == "said":
             text, ok = payload
             self.state_lbl.configure(text=text, foreground=ui.C["ok"] if ok else ui.C["bad"])

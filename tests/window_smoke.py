@@ -608,7 +608,8 @@ def price_batch_checks(work):
     cards = [{"sku": f"KP{i}", "title": f"Card{i} {i}/100 Set", "cardName": f"Card{i}",
               "cardnumber": f"{i}/100", "setName": "Set", "variant": "Normal", "condition": "NM",
               "price": "2.49", "status": "listed" if i == 1 else "processed",
-              "inventoryId": f"i{i}"} for i in (1, 2, 3)]
+              "inventoryId": f"i{i}", "imageUrls": {"front": f"https://scan/{i}.jpg"},
+              "databaseImageUrl": f"https://catalog/{i}.jpg"} for i in (1, 2, 3)]
     job_path = os.path.join(folder, "job-KP.json")
     with open(job_path, "w", encoding="utf-8") as fh:
         _json.dump({"jobName": "KP", "jobId": "jp", "settings": {"tcg": "pokemon english"},
@@ -617,7 +618,7 @@ def price_batch_checks(work):
 
     def sale(t, p, counted=True):
         s = {"title": t, "price": p, "postage": 0.0, "total": p, "date": "2026-11-20",
-             "item_id": t, "url": None}
+             "item_id": t, "url": "https://www.ebay.co.uk/itm/" + t.replace(" ", "-")}
         if not counted:
             s["reason"] = "variantMismatch"
         return s
@@ -672,6 +673,28 @@ def price_batch_checks(work):
         tab.tv.focus("KP2")
         tab._picked_row()
         check(len(tab.sales.get_children()) == 2, "the sales are not listed")
+        # The card's pictures, and the selected sale's off its listing page.
+        from PIL import Image as _Image
+        from cardcropper import market, variant_tab
+        asked = []
+        real_pics = variant_tab.fetch_image, market.listing_image
+        variant_tab.fetch_image = lambda url: asked.append(url) or _Image.new("RGB", (400, 560))
+        market.listing_image = lambda url: "https://i.ebayimg.com/images/g/x/s-l140.jpg"
+        try:
+            tab._pics_for = None
+            tab._show_card()
+            wait(lambda: {"scan", "catalogue"} <= set(tab.photos))
+            check(tab.pic_urls["scan"] == "https://scan/2.jpg"
+                  and tab.pic_urls["catalogue"] == "https://catalog/2.jpg", f"card pictures {tab.pic_urls}")
+            tab.sales.selection_set("s0")
+            root.update()
+            wait(lambda: "sale" in tab.photos)
+            check(tab.pic_urls["sale"] == "https://i.ebayimg.com/images/g/x/s-l500.jpg",
+                  f"sale picture {tab.pic_urls.get('sale')} {sorted(tab.photos)} {tab.sales.selection()}")
+            for k in ("scan", "catalogue", "sale"):
+                check(tab.pics[k].find_all(), f"{k} picture not drawn")
+        finally:
+            variant_tab.fetch_image, market.listing_image = real_pics
         tab.sales.selection_set("s1")
         tab.toggle_pick()
         wait(lambda: (tab._row("KP2").get("picks_price") or {}).get("pence") == 1249)
