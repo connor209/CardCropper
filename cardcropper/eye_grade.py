@@ -30,6 +30,8 @@ from . import conditioning, folders, grading, ui, variants
 
 SOURCE = "eye"
 KEYS = {"1": "NM", "2": "LP", "3": "MP", "4": "HP", "5": "DMG", "6": "HOLD"}
+#: The printings, in CardUploader's order, after the grade keys on the number row.
+VARIANT_KEYS = "7890"
 ZOOM = 2.5
 PHRASES = ("whitening on back corners", "back edge whitening", "front edge wear",
            "corner wear", "surface scratches", "print line", "dent", "crease",
@@ -242,18 +244,16 @@ class EyeGrader(tk.Toplevel):
         # The printings CardUploader's catalogue has for this card (its skus[]):
         # choosing another records a switch in the job's variant queue, the
         # file the Variants page writes, so the change file carries it.
+        # One button per printing, keyed 7 8 9 0 after the grade keys, so the
+        # keyboard never leaves the card (a dropdown kept it, and took the
+        # arrow keys with it).
         vrow = ttk.Frame(side)
-        vrow.grid(row=5, column=0, sticky="ew", pady=(0, 8))
-        vrow.columnconfigure(1, weight=1)
-        ttk.Label(vrow, text="Variant", style="Small.TLabel").grid(row=0, column=0, padx=(0, 6))
+        vrow.grid(row=5, column=0, sticky="ew", pady=(0, 4))
+        ttk.Label(vrow, text="Variant", style="Small.TLabel").grid(row=0, column=0, sticky="w")
+        self.variant_btns = ttk.Frame(vrow)
+        self.variant_btns.grid(row=1, column=0, sticky="ew")
+        vrow.columnconfigure(0, weight=1)
         self.variant_var = tk.StringVar()
-        self.variant_box = ttk.Combobox(vrow, textvariable=self.variant_var, state="readonly")
-        self.variant_box.grid(row=0, column=1, sticky="ew")
-        self.variant_box.bind("<<ComboboxSelected>>", lambda _e: self.set_variant())
-        ui.tip(self.variant_box, "Every printing CardUploader's catalogue has for this card. "
-                                 "Pick the one in your hand: a different one is switched in "
-                                 "CardUploader by the change file (the extension shows it "
-                                 "before Apply), and Price batches prices it as that printing.")
         self.variant_note = ttk.Label(side, style="Muted.TLabel", wraplength=300, justify="left")
         self.variant_note.grid(row=6, column=0, sticky="w", pady=(0, 6))
 
@@ -297,8 +297,8 @@ class EyeGrader(tk.Toplevel):
         self.cat.grid(row=13, column=0, sticky="w")
         ui.tip(self.cat, "CardUploader's catalogue picture, to check it is the right card.")
         ttk.Label(side, style="Muted.TLabel", wraplength=300, justify="left",
-                  text="Keys 1-6 grade · ← → move · Ctrl+Z undo · click a picture to "
-                       "zoom").grid(row=14, column=0, sticky="w", pady=(12, 0))
+                  text="Keys 1-6 grade · 7-0 variant · ← → move · Ctrl+Z undo · click a "
+                       "picture to zoom").grid(row=14, column=0, sticky="w", pady=(12, 0))
 
     # ------------------------------------------------------------ moving
 
@@ -352,9 +352,27 @@ class EyeGrader(tk.Toplevel):
         names = variants.variants_of(c)
         current = (c.get("variant") or "").strip()
         chosen = self.chosen.get(c.get("sku", ""))
-        self.variant_box.configure(values=names,
-                                   state="readonly" if len(names) > 1 else "disabled")
         self.variant_var.set(chosen or current)
+        self.variant_names = names
+        for w in self.variant_btns.winfo_children():
+            w.destroy()
+        # "Holofoil" reads as "Holo" on a button (the name itself is unchanged);
+        # two to a row while every name fits, one to a row when one doesn't.
+        shown = [n.replace("Holofoil", "Holo") for n in names]
+        per_row = 2 if all(len(t) <= 14 for t in shown) else 1
+        for i, name in enumerate(names):
+            key = VARIANT_KEYS[i] if i < len(VARIANT_KEYS) else ""
+            on = name == (chosen or current)
+            b = ttk.Button(self.variant_btns, text=f"{key}  {shown[i]}" if key else shown[i],
+                           style="Accent.TButton" if on else "TButton", takefocus=False,
+                           state="normal" if len(names) > 1 else "disabled",
+                           command=lambda n=name: self.set_variant(n))
+            b.grid(row=i // per_row, column=i % per_row, sticky="ew", padx=(0, 4), pady=(0, 4))
+            self.variant_btns.columnconfigure(i % per_row, weight=1, uniform="v")
+            ui.tip(b, (f"Key {key}: " if key else "") + f"list it as {name}"
+                   + (" — CardUploader's printing now." if name == current else
+                      ". A switch goes in the change file (the extension shows it before "
+                      "Apply), and Price batches prices it as this printing."))
         if len(names) < 2:
             text = "The only printing CardUploader has for this card." if names else \
                 "CardUploader gave no printings for this card."
@@ -367,11 +385,13 @@ class EyeGrader(tk.Toplevel):
         self.variant_note.configure(text=text, foreground=ui.C["warn"] if chosen and chosen != current
                                     else ui.C["muted"])
 
-    def set_variant(self):
+    def set_variant(self, target=None):
         """The printing in your hand, recorded in the job's variant queue."""
         if not self.cards:
             return
         c = self._card()
+        if target is not None:
+            self.variant_var.set(target)
         target = self.variant_var.get().strip()
         try:
             variants.choose_variant(self.job_path, self.job, c, target)
@@ -504,6 +524,11 @@ class EyeGrader(tk.Toplevel):
             return
         if e.char in KEYS:
             self.grade(KEYS[e.char])
+        elif e.char and e.char in VARIANT_KEYS:
+            i = VARIANT_KEYS.index(e.char)
+            names = getattr(self, "variant_names", [])
+            if len(names) > 1 and i < len(names):
+                self.set_variant(names[i])
 
     def _phrase(self, p):
         cur = self.note_var.get().strip()

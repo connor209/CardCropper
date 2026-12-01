@@ -208,14 +208,17 @@ listed, price-to-move or not-graded cards. Pick a card for your scan beside
 the catalogue picture, and **Sold prices**, **Card lookup** or **eBay ↗**.
 **Grade by eye…** grades the job a card at a time: front and back large (the batch's own scans when its manifest is beside the job, otherwise CardUploader's images; click to zoom), keys **1-6** for NM/LP/MP/HP/DMG/HOLD save and move to the next ungraded card, an optional flaw note, ← → to move, Ctrl+Z to undo. Grades go to `grades-<job>.csv` beside the job — so Batch & price prices at that condition and the change file carries it — and to the grade library. Keying a card again replaces its earlier eye grade; a note mentioning a crease is refused above HP. The grader name is asked once per computer.
 
-The **Variant** box under the grade keys lists every printing CardUploader's
-catalogue has for the card (its `skus[]`), set to the one it has now. Pick the
-one in your hand: a different printing is recorded as a switch in
+The **Variant** buttons under the grade keys are every printing CardUploader's
+catalogue has for the card (its `skus[]`), the one it has now lit. Keys
+**7 8 9 0** pick them in order, like the grade keys, so the keyboard never
+leaves the card; press the variant first, then the grade, which moves on. A
+different printing is recorded as a switch in
 `variant-queue-<job>.csv`, the file the Variants page writes, so **Write change
 file** switches it in CardUploader (the extension shows it before Apply), and
 **Price batches** prices the card as that printing. Picking its own printing
 again confirms it and sends nothing. The Variants page keeps these choices
 alongside the special printings it checks.
+
 **Write change file** (same page) turns the job's grades — and its house prices and variant decisions, when it has them — into `changes-<job>.json` beside the job, ready for the extension's **Apply a change file**.
 Jobs come from every `job-<batch>.json` under the Batches folder;
 **CardUploader jobs…** fetches new ones. It is read-only: changes still go

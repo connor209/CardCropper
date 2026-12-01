@@ -783,16 +783,23 @@ def eye_variant_checks(work):
         win = eye_grade.EyeGrader(root, job_path, job, start_sku="KV1",
                                   on_change=lambda: changed.append(1))
         root.update()
-        check(list(win.variant_box.cget("values")) == ["Normal", "Reverse Holofoil"]
-              and win.variant_var.get() == "Normal", "printings not offered")
-        win.variant_var.set("Reverse Holofoil")
-        win.set_variant()
+        btns = win.variant_btns.winfo_children()
+        check([b.cget("text") for b in btns] == ["7  Normal", "8  Reverse Holo"]
+              and str(btns[0].cget("style")) == "Accent.TButton", "printings not offered as keys")
+        win._key(type("E", (), {"char": "8"})())          # the key, not a click
         check(variants.chosen_variants(job_path, job) == {"KV1": "Reverse Holofoil"} and changed,
               "the choice was not recorded")
+        check(str(win.variant_btns.winfo_children()[1].cget("style")) == "Accent.TButton",
+              "the chosen printing is not lit")
         check("Switching" in str(win.variant_note.cget("text")), "the switch is not said")
+        win._key(type("E", (), {"char": "9"})())          # no third printing: nothing happens
+        check(variants.chosen_variants(job_path, job) == {"KV1": "Reverse Holofoil"}, "key 9")
         win.grade("LP")                                    # grading still works after
         check(win.done["KV1"][0] == "LP" and win._card()["sku"] == "KV2", "grade after a variant")
-        check(str(win.variant_box.cget("state")) == "disabled", "one printing should not be offered")
+        check([str(b.cget("state")) for b in win.variant_btns.winfo_children()] == ["disabled"],
+              "one printing should not be offered")
+        win._key(type("E", (), {"char": "7"})())
+        check("KV2" not in variants.chosen_variants(job_path, job), "a lone printing was chosen")
         win.go(0)
         check(win.variant_var.get() == "Reverse Holofoil", "the choice is not shown on return")
         win.destroy()
