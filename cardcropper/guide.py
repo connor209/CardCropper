@@ -199,7 +199,8 @@ prices on Market. Read-only: changes still go through the change file and the ex
         lead="A CardUploader job priced as one batch by Comp Finder's house rules — every sale behind every price.",
         guide="""\
 1. Pick a batch — any CardUploader job saved under the Batches folder (CardUploader jobs…
-   fetches more). Your grades from Grade by eye are the condition each card is priced at.
+   fetches more). Grade by eye… here grades it (1-6) and sets printings (7-0); each card is
+   priced at its grade and printing, and priced again when you change either.
 2. £ Price batch. Comp Finder prices every card: its sale filter, the full search ladder
    (exact, no set, no printing words, number only…), your rules for a card, the house
    price (p40 of UK sales with postage capped, the .49/.99 ladder, the condition step) and a

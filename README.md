@@ -820,6 +820,15 @@ Then work the list, card by card or in bulk:
   graded, lots, another language or printing, words you choose), kept in Comp
   Finder and applied wherever the card is priced. The card is priced again at
   once, from cache.
+- **One pass, one push.** Grade by eye opens from this page too (from the
+  selected card). Every grade (1-6) and printing (7-0) lands here as you go:
+  the condition column reads "LP→NM", a new printing shows after the title,
+  the summary counts them, and a card whose condition or printing changed is
+  priced again for it straight away (from cache: same search). **Write change
+  file** then carries the conditions, the printings and the prices in ONE
+  file, so the job goes back to CardUploader in one Apply. Grades and
+  printings made on the CardUploader or Variants pages are picked up when you
+  come back to this page.
 - **Cards that need no price of their own.** A card CardUploader marks as
   reusing a catalogue SKU already live from an earlier job (`reuse` in the
   job data) **joins that listing**: it shows "joins £2.49", is never priced,

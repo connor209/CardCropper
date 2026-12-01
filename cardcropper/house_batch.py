@@ -193,6 +193,10 @@ def row_from_card(c, game, language, condition=None, variant=None):
         "language": language,
         "condition": (condition or c.get("condition") or "NM"),
         "graded": bool(condition),
+        # What CardUploader has now, so a grade or printing that differs reads
+        # as a change on screen and in the change file's count.
+        "cu_condition": str(c.get("condition") or "").upper(),
+        "cu_variant": str(c.get("variant") or ""),
         "current": pence(c.get("price")),
         "listed": (c.get("status") or "").lower() == "listed",
         "inventory_id": c.get("inventoryId") or "",
@@ -250,6 +254,18 @@ def link_copies(rows):
     return [by_sku[r["sku"]] for r in rows]
 
 
+def condition_change(r):
+    """The listing grade, when it differs from CardUploader's condition; else ''."""
+    if r.get("graded") and r.get("cu_condition") and str(r["condition"]).upper() != r["cu_condition"]:
+        return str(r["condition"]).upper()
+    return ""
+
+
+def printing_change(r):
+    """The chosen printing, when it differs from CardUploader's; else ''."""
+    return r["variant"] if r.get("variant_chosen") else ""
+
+
 def needs_price(r):
     """Whether a row is priced at all: not a card joining a live listing, not a copy of another row."""
     return not r.get("joins") and not r.get("copy_of")
@@ -294,7 +310,7 @@ def merge_job(batch, job, grades=None, printings=None):
         keep = dict(old)
         for k in ("title", "name", "name_guessed", "number", "set", "year",
                   "current", "listed", "inventory_id", "image", "image_db", "variant_chosen",
-                  "catalog_sku", "joins", "join_price"):
+                  "catalog_sku", "joins", "join_price", "cu_condition", "cu_variant"):
             keep[k] = f.get(k)
         if f["variant"] != old.get("variant"):
             # Another printing is another card: its comps were for the old one.
@@ -304,6 +320,11 @@ def merge_job(batch, job, grades=None, printings=None):
             # A new grade is a different product: its comps were for the old one.
             keep.update(condition=f["condition"], graded=True)
             keep = _drop_comps(keep)
+        elif not f["graded"] and old.get("graded"):
+            # The grade was taken back: CardUploader's condition again.
+            keep.update(condition=f["condition"], graded=False)
+            if f["condition"] != old.get("condition"):
+                keep = _drop_comps(keep)
         rows.append(keep)
     gone = sorted(set(by_sku) - {f["sku"] for f in fresh})
     batch = dict(batch, rows=link_copies(rows), updated=_now())
@@ -713,6 +734,11 @@ def summary_line(rows):
     t = totals(rows)
     parts = [f"{t['rows']} cards", f"{t['priced']} of {t['cards']} to price priced",
              f"value {money(t['value'])}"]
+    conds = sum(1 for r in rows if condition_change(r))
+    prints = sum(1 for r in rows if printing_change(r))
+    if conds or prints:
+        parts.append(" and ".join(filter(None, [f"{conds} condition change(s)" if conds else "",
+                                                f"{prints} printing change(s)" if prints else ""])))
     if t["joins"]:
         parts.append(f"{t['joins']} join a listing")
     if t["copies"]:

@@ -282,6 +282,26 @@ def join_checks():
     check(hb.stage(b) == "Ready to push", f"stage {hb.stage(b)}")
 
 
+def change_mark_checks():
+    """What differs from CardUploader reads as a change; a grade taken back goes back."""
+    j = job()
+    b = hb.new_batch(j, grades={"KQ1": "LP"}, printings={"KQ2": "Reverse Holofoil"})
+    rows = {r["sku"]: r for r in b["rows"]}
+    check(hb.condition_change(rows["KQ1"]) == "LP" and hb.condition_change(rows["KQ2"]) == "",
+          "condition change")
+    check(hb.printing_change(rows["KQ2"]) == "Reverse Holofoil" and not hb.printing_change(rows["KQ1"]),
+          "printing change")
+    line = hb.summary_line(b["rows"])
+    check("1 condition change(s) and 1 printing change(s)" in line, line)
+    same = hb.new_batch(j, grades={"KQ1": "NM"})               # graded as it already is
+    check(not hb.condition_change(same["rows"][0]), "a grade equal to CardUploader's is no change")
+    b = hb.apply_results(b, {"KQ1": answer("KQ1", 449)})
+    back, _, _ = hb.merge_job(b, j, grades={}, printings={"KQ2": "Reverse Holofoil"})
+    r1 = [r for r in back["rows"] if r["sku"] == "KQ1"][0]
+    check(r1["condition"] == "NM" and not r1["graded"] and r1["comps"] is None,
+          f"a grade taken back: {r1['condition']} {r1['graded']}")
+
+
 def client_checks():
     calls = []
 
@@ -340,6 +360,7 @@ def main():
         model_checks(work)
         variant_checks(work)
         join_checks()
+        change_mark_checks()
         client_checks()
     finally:
         shutil.rmtree(work, ignore_errors=True)

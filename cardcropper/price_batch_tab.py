@@ -97,7 +97,14 @@ class PriceBatchTab(ttk.Frame):
                   "added; your prices stay).")
         self.price_btn = ttk.Button(bar, text="£ Price batch", style="Accent.TButton",
                                     command=lambda: self.price("unpriced"))
-        self.price_btn.grid(row=0, column=5, padx=(12, 0))
+        self.grade_btn = ttk.Button(bar, text="Grade by eye…", command=self.grade_by_eye)
+        self.grade_btn.grid(row=0, column=5, padx=(12, 0))
+        ui.tip(self.grade_btn, "Grade this batch and set each card's printing (keys 1-6 and "
+                               "7-0), from the selected card. Every grade and printing lands "
+                               "here as you go: a card whose condition or printing changed is "
+                               "priced again for it, from cache. Then one change file carries "
+                               "conditions, printings and prices together.")
+        self.price_btn.grid(row=0, column=6, padx=(6, 0))
         ui.tip(self.price_btn, "Price every card not priced yet through Comp Finder: its "
                                "sale filter, the full search ladder and your rules. About a "
                                "minute per six cards when nothing is cached; the page stays "
@@ -110,9 +117,9 @@ class PriceBatchTab(ttk.Frame):
             ("Stop pricing", self.stop),
         ], text="More ▾", tip_text="Price again — answers from the last 24 hours come from "
                                    "Comp Finder's cache and cost nothing.")
-        more.grid(row=0, column=6, padx=(6, 0))
+        more.grid(row=0, column=7, padx=(6, 0))
         self.changes_btn = ttk.Button(bar, text="Write change file", command=self.write_changes)
-        self.changes_btn.grid(row=0, column=7, padx=(6, 0))
+        self.changes_btn.grid(row=0, column=8, padx=(6, 0))
         ui.tip(self.changes_btn, "changes-<job>.json beside the job: every Ready or Checked "
                                  "price that differs from CardUploader's, plus your grades and "
                                  "variant decisions. Check first cards are held and named. Then "
@@ -300,8 +307,9 @@ class PriceBatchTab(ttk.Frame):
                 pane.sashpos(0, pane.winfo_width() - 470)
         pane.bind("<Configure>", place, add="+")
 
-        self.bind("<Map>", lambda e: self.refresh_jobs() if e.widget is self else None,
-                  add="+")
+        self.bind("<Map>", lambda e: (self.refresh_jobs(), self.pick_up_changes())
+                  if e.widget is self else None, add="+")
+        self._pickup_after = None
         self.after(150, self._poll)
 
     # ------------------------------------------------------------ jobs
@@ -433,6 +441,53 @@ class PriceBatchTab(ttk.Frame):
         if self.claim is not None and self.batch:
             self.claim.release(*self._progress_counts(), wait=True)
 
+    # ------------------------------------------------------------ grading here
+
+    def grade_by_eye(self):
+        if not self.job or not self.job_path:
+            messagebox.showinfo("Grade by eye", "Pick a batch first.", parent=self)
+            return
+        from .eye_grade import EyeGrader
+        EyeGrader(self.winfo_toplevel(), self.job_path, self.job, start_sku=self.focus_sku,
+                  on_change=self._graded_elsewhere)
+
+    def _graded_elsewhere(self):
+        """A grade or printing was keyed: gather a few, then pick them up at once."""
+        if self._pickup_after is not None:
+            self.after_cancel(self._pickup_after)
+        self._pickup_after = self.after(1500, self.pick_up_changes)
+
+    def pick_up_changes(self):
+        """
+        Grades and printings from their files (Grade by eye, the Variants
+        page), into the batch on screen — the same merge opening the job
+        does, done here so it never lands on top of an edit. A card whose
+        condition or printing changed lost its comps for the old one, and is
+        priced again for the new one (from cache: the search is the same).
+        """
+        self._pickup_after = None
+        if not self.batch or not self.job or not self.job_path:
+            return
+        try:
+            grades = self._grades(self.job_path, self.job)
+            printings = variants.chosen_variants(self.job_path, self.job)
+        except Exception:                                   # noqa: BLE001 — a file mid-write
+            return
+        before = {r["sku"]: (r["condition"], r["variant"], r.get("graded")) for r in self.batch["rows"]}
+        merged, _, _ = hb.merge_job(self.batch, self.job, grades, printings)
+        moved = [r["sku"] for r in merged["rows"]
+                 if before.get(r["sku"]) != (r["condition"], r["variant"], r.get("graded"))]
+        if not moved:
+            return
+        self._change(hb.log(merged, f"picked up {len(moved)} grade/printing change(s)"))
+        reprice = [s_ for s_ in moved if hb.needs_price(self._row(s_) or {})
+                   and (self._row(s_) or {}).get("comps") is None]
+        self.state_lbl.configure(text=f"{len(moved)} card(s) graded or re-printed — "
+                                      + ("pricing them again…" if reprice else "up to date."),
+                                 foreground=ui.C["muted"])
+        if reprice and not self._busy():
+            self.price(skus=reprice)
+
     def _release(self):
         """Leaving a job before its change file is written: it shows how far it got, warns nobody."""
         if self.claim is not None and self.batch:
@@ -551,7 +606,9 @@ class PriceBatchTab(ttk.Frame):
                 decision = hb.DECISION_TEXT.get(c.get("decision"), "") if c else ""
             tags = [st] + (["odd"] if n % 2 else [])
             self.tv.insert("", "end", iid=r["sku"], tags=tags, values=(
-                r["sku"], r["title"], r["condition"], _p(r.get("current")), comps_txt,
+                r["sku"], r["title"] + (f"  → {hb.printing_change(r)}" if hb.printing_change(r) else ""),
+                (f"{r['cu_condition']}→{hb.condition_change(r)}" if hb.condition_change(r)
+                 else r["condition"]), _p(r.get("current")), comps_txt,
                 price_txt, "" if not d else f"{d / 100:+.2f}", decision,
                 hb.STATUS_TEXT.get(st, st)))
         keep = [s for s in sel if self.tv.exists(s)]

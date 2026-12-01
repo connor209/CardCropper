@@ -910,6 +910,96 @@ def claim_checks(work):
         root.destroy()
 
 
+def one_push_checks(work):
+    """Grade and set printings from Price batches, priced as you go, and ONE change file carries all three."""
+    import json as _json
+    import time as _time
+    import tkinter as tk
+    from tkinter import messagebox
+    from cardcropper import folders, house_api, ui
+    from cardcropper.price_batch_tab import PriceBatchTab
+
+    folder = os.path.join(work, "op")
+    os.makedirs(folder)
+    skus = [{"variant": v, "condition": c, "sku": 100 + i * 10 + j}
+            for i, v in enumerate(("Normal", "Reverse Holofoil"))
+            for j, c in enumerate(("Near Mint", "Lightly Played"))]
+    cards = [{"sku": f"KO{i}", "title": f"Card{i} {i}/100 Set Pokemon LP", "cardName": f"Card{i}",
+              "cardnumber": f"{i}/100", "setName": "Set", "variant": "Normal", "condition": "LP",
+              "price": "2.49", "inventoryId": f"i{i}", "skus": skus, "imageUrls": {}}
+             for i in (1, 2)]
+    job = {"jobName": "KO", "jobId": "jo", "settings": {"tcg": "pokemon english"},
+           "results": {"cards": cards}}
+    job_path = os.path.join(folder, "job-KO.json")
+    with open(job_path, "w", encoding="utf-8") as fh:
+        _json.dump(job, fh)
+    folders.save_settings(grader="Tester", batches_root=folder, recent={})
+    priced = []
+    real = house_api.price_cards, house_api.list_rules
+
+    def fake_price(cs, **kw):
+        priced.append([(c["sku"], c["condition"], c["variant"]) for c in cs])
+        return {c["sku"]: {"sku": c["sku"], "suggested_pence": 599 if c["condition"] == "NM" else 499,
+                           "n_comps": 6, "decision": "apply", "sales": [], "rule_key": "v1|x"}
+                for c in cs}
+    house_api.price_cards = fake_price
+    house_api.list_rules = lambda: ([], {}, "")
+    said = []
+    real_mb = messagebox.askyesno, messagebox.showinfo, messagebox.showerror
+    messagebox.askyesno = lambda t, m, **k: said.append(m) or False
+    messagebox.showinfo = messagebox.showerror = lambda t, m, **k: said.append(m)
+    root = tk.Tk()
+    try:
+        ui.apply_theme(root)
+        page = tk.Frame(root)
+        page.pack()
+        tab = PriceBatchTab(page)
+        tab.claims_api = {"get": lambda p: {"ok": True, "claims": []}, "post": lambda p, b: None}
+
+        def wait(cond, secs=10):
+            end = _time.time() + secs
+            while _time.time() < end and not cond():
+                root.update()
+                _time.sleep(0.02)
+            root.update()
+        tab.load(job_path)
+        wait(lambda: tab.batch is not None)
+        tab.price("unpriced")
+        wait(lambda: not tab._busy() and all(r.get("comps") for r in tab.batch["rows"]))
+        check(priced[0] == [("KO1", "LP", "Normal"), ("KO2", "LP", "Normal")], priced)
+
+        # Grade KO1 as NM and switch KO2 to reverse holo, in Grade by eye opened here.
+        tab.focus_sku = "KO1"
+        tab.grade_by_eye()
+        root.update()
+        from cardcropper.eye_grade import EyeGrader
+        win = next(w for w in root.winfo_children() if isinstance(w, EyeGrader))
+        win.grade("NM")                                   # KO1 → NM, moves to KO2
+        win.set_variant("Reverse Holofoil")
+        win.grade("LP")
+        win.close()
+        wait(lambda: len(priced) >= 2 and not tab._busy()
+             and all(r.get("comps") for r in tab.batch["rows"]), 15)
+        check(sorted(priced[-1]) == [("KO1", "NM", "Normal"), ("KO2", "LP", "Reverse Holofoil")],
+              f"not priced again as graded / re-printed: {priced}")
+        st = {tab.tv.set(i, "sku"): (tab.tv.set(i, "cond"), tab.tv.set(i, "title")) for i in tab.tv.get_children()}
+        check(st["KO1"][0] == "LP→NM" and st["KO2"][1].endswith("→ Reverse Holofoil"), f"marks {st}")
+        check("1 condition change(s) and 1 printing change(s)" in tab.summary.cget("text"),
+              tab.summary.cget("text"))
+
+        # One change file: the condition, the printing and both prices.
+        tab.write_changes()
+        with open(os.path.join(folder, "changes-KO.json"), encoding="utf-8") as fh:
+            ch = _json.load(fh)["changes"]
+        got = sorted((c["sku"], c["field"], c["value"]) for c in ch)
+        check(got == [("KO1", "condition", "NM"), ("KO1", "price", "5.99"),
+                      ("KO2", "price", "4.99"), ("KO2", "variant", "Reverse Holofoil")], got)
+    finally:
+        house_api.price_cards, house_api.list_rules = real
+        messagebox.askyesno, messagebox.showinfo, messagebox.showerror = real_mb
+        root.destroy()
+
+
 def review_panel_checks(work):
     """Grading on the Condition tab writes the review sheet and the library."""
     import tkinter as tk
@@ -1203,6 +1293,7 @@ def window_checks():
     price_batch_checks(tempfile.mkdtemp(prefix="cc-pricebatch-"))
     eye_variant_checks(tempfile.mkdtemp(prefix="cc-eyevariant-"))
     claim_checks(tempfile.mkdtemp(prefix="cc-claims-"))
+    one_push_checks(tempfile.mkdtemp(prefix="cc-onepush-"))
     grade_undo_checks(tempfile.mkdtemp(prefix="cc-gundo-"))
     from cardcropper import gui, guide, ui, updater
     import cardcropper.shell as shell_mod
