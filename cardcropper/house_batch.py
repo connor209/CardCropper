@@ -340,11 +340,74 @@ def _drop_comps(r):
 
 # ------------------------------------------------------------------ asking Comp Finder
 
+# How CardUploader titles change when a card's printing or condition does —
+# the extension's swapVariant / swapCondition (extension/lib/push.js), so the
+# card is SEARCHED by the title it will have once the change file is applied.
+VARIANT_SPELLINGS = {
+    "reverse holofoil": ["Reverse Holofoil", "Reverse Holo"],
+    "holofoil": ["Holofoil", "Holo"],
+    "1st edition": ["1st Edition", "1st Ed"],
+    "unlimited": ["Unlimited"],
+    "normal": ["Normal"],
+    "cosmos holofoil": ["Cosmos Holofoil", "Cosmos Holo", "Cosmos"],
+    "1st edition holofoil": ["1st Edition Holofoil", "1st Edition Holo"],
+    "unlimited holofoil": ["Unlimited Holofoil", "Unlimited Holo"],
+}
+SILENT_VARIANTS = {"normal", "unlimited"}
+CODE_AT_END = re.compile(r"(\s)(NM|LP|MP|HP|DMG)\s*$")
+
+
+def _spellings(variant):
+    key = str(variant or "").strip().lower()
+    return sorted(VARIANT_SPELLINGS.get(key) or [str(variant or "").strip()], key=len, reverse=True)
+
+
+def swap_variant(title, old, new):
+    """The title with the old printing's words swapped for the new one's, or None if it can't be."""
+    new_words = _spellings(new)[0]
+    for sp in _spellings(old):
+        rx = re.compile(r"(^|\s)" + re.escape(sp) + r"(?=\s|$)", re.I)
+        if sp and rx.search(title):
+            return rx.sub(lambda m: m.group(1) + new_words, title, count=1)
+    if str(old or "").strip().lower() in SILENT_VARIANTS and CODE_AT_END.search(title):
+        return CODE_AT_END.sub(lambda m: f" {new_words}{m.group(1)}{m.group(2)}", title, count=1)
+    return None
+
+
+def swap_condition(title, code):
+    if not CODE_AT_END.search(title):
+        return None
+    return CODE_AT_END.sub(lambda m: m.group(1) + code, title, count=1)
+
+
+def listing_title(r):
+    """
+    The title the card will have in CardUploader once its printing and grade
+    are applied — what it is priced by. Where the extension could not make
+    the swap either (it refuses that card), the printing's own words are at
+    least taken out, so a reverse holo's title never prices a plain copy.
+    """
+    title = str(r.get("title") or "")
+    new_v = printing_change(r)
+    if new_v:
+        swapped = swap_variant(title, r.get("cu_variant"), new_v)
+        if swapped is None:
+            for sp in _spellings(r.get("cu_variant")):
+                title = re.sub(r"(^|\s)" + re.escape(sp) + r"(?=\s|$)", r"\1", title, flags=re.I)
+            title = " ".join(title.split())
+        else:
+            title = swapped
+    code = condition_change(r)
+    if code:
+        title = swap_condition(title, code) or title
+    return title
+
+
 def card_for_row(r, settings):
     """The fields-form card Comp Finder prices: the card, its condition, which sales count."""
     return {"sku": r["sku"], "name": r["name"], "number": r["number"], "set": r["set"],
             "variant": r["variant"], "condition": r["condition"], "language": r["language"],
-            "game": r["game"], "year": r["year"], "title": r["title"],
+            "game": r["game"], "year": r["year"], "title": listing_title(r),
             "current_price": pounds(r["current"]),
             "any_language": bool(settings.get("any_language")),
             "overseas": bool(settings.get("overseas"))}

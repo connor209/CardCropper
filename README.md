@@ -824,7 +824,10 @@ Then work the list, card by card or in bulk:
   selected card). Every grade (1-6) and printing (7-0) lands here as you go:
   the condition column reads "LP→NM", a new printing shows after the title,
   the summary counts them, and a card whose condition or printing changed is
-  priced again for it straight away (from cache: same search). **Write change
+  priced again for it straight away (from cache: same search). It is priced
+  by the TITLE it will have once the change file is applied — the printing's
+  words and the condition code swapped exactly as the extension swaps them —
+  so a reverse holo switched to Normal is never searched as a reverse. **Write change
   file** then carries the conditions, the printings and the prices in ONE
   file, so the job goes back to CardUploader in one Apply. Grades and
   printings made on the CardUploader or Variants pages are picked up when you

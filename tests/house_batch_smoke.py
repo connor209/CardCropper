@@ -79,7 +79,7 @@ def model_checks(work):
     card = hb.card_for_row(rows["KQ2"], {"any_language": True, "overseas": False})
     check(card == {"sku": "KQ2", "name": "Lugia", "number": "78/124", "set": "Fates Collide",
                    "variant": "Normal", "condition": "LP", "language": "English", "game": "pokemon",
-                   "year": "2016", "title": "Lugia 78/124 Fates Collide Pokemon NM",
+                   "year": "2016", "title": "Lugia 78/124 Fates Collide Pokemon LP",
                    "current_price": 2.49, "any_language": True, "overseas": False}, f"card {card}")
 
     # Answers on rows.
@@ -291,6 +291,21 @@ def change_mark_checks():
           "condition change")
     check(hb.printing_change(rows["KQ2"]) == "Reverse Holofoil" and not hb.printing_change(rows["KQ1"]),
           "printing change")
+    # Priced by the title it will have once the change file is applied.
+    check(hb.card_for_row(rows["KQ2"], b["settings"])["title"] ==
+          "Lugia 78/124 Fates Collide Pokemon Reverse Holofoil NM", hb.listing_title(rows["KQ2"]))
+    check(hb.card_for_row(rows["KQ1"], b["settings"])["title"] ==
+          "Riolu BW33 Black Star Promo LP", hb.listing_title(rows["KQ1"]))
+    rev = hb.new_batch(dict(j, results={"cards": [dict(j["results"]["cards"][0], sku="KR1",
+                       title="Zygarde 100/147 Burning Shadows Pokemon Reverse Holo LP",
+                       variant="Reverse Holofoil", condition="LP")]}), printings={"KR1": "Normal"})
+    check(hb.listing_title(rev["rows"][0]) == "Zygarde 100/147 Burning Shadows Pokemon Normal LP",
+          "a reverse switched to Normal must not be searched as a reverse")
+    odd = hb.new_batch(dict(j, results={"cards": [dict(j["results"]["cards"][0], sku="KR2",
+                       title="Pikachu 58/102 Base Set Holo", variant="Holofoil")]}),
+                       printings={"KR2": "Normal"})
+    check(hb.listing_title(odd["rows"][0]) == "Pikachu 58/102 Base Set Normal",
+          f"swapped as the extension swaps it: {hb.listing_title(odd['rows'][0])}")
     line = hb.summary_line(b["rows"])
     check("1 condition change(s) and 1 printing change(s)" in line, line)
     same = hb.new_batch(j, grades={"KQ1": "NM"})               # graded as it already is

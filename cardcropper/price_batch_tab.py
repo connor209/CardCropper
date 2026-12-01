@@ -606,7 +606,7 @@ class PriceBatchTab(ttk.Frame):
                 decision = hb.DECISION_TEXT.get(c.get("decision"), "") if c else ""
             tags = [st] + (["odd"] if n % 2 else [])
             self.tv.insert("", "end", iid=r["sku"], tags=tags, values=(
-                r["sku"], r["title"] + (f"  → {hb.printing_change(r)}" if hb.printing_change(r) else ""),
+                r["sku"], hb.listing_title(r) + ("  ✎" if hb.listing_title(r) != r["title"] else ""),
                 (f"{r['cu_condition']}→{hb.condition_change(r)}" if hb.condition_change(r)
                  else r["condition"]), _p(r.get("current")), comps_txt,
                 price_txt, "" if not d else f"{d / 100:+.2f}", decision,
@@ -640,7 +640,8 @@ class PriceBatchTab(ttk.Frame):
             for k in self.pics:
                 self._picture(k, "", empty="")
             return
-        self.head.configure(text=f"{r['sku']}  ·  {r['title']}")
+        new_title = hb.listing_title(r)
+        self.head.configure(text=f"{r['sku']}  ·  {new_title}")
         if getattr(self, "_pics_for", None) != r["sku"]:
             self._pics_for = r["sku"]
             self._picture("scan", r.get("image") or "")
@@ -663,6 +664,9 @@ class PriceBatchTab(ttk.Frame):
             lines.append(f"Another copy of {r['copy_of']} ({r.get('catalog_sku')}): one listing, "
                          f"one price — {_p(lead.get('price')) or 'not priced yet'}. Price "
                          f"{r['copy_of']}; a price typed here goes on {r['copy_of']}.")
+        if new_title != r["title"]:
+            lines.append(f"Title after your changes (what it is priced by): was \"{r['title']}\" "
+                         "in CardUploader.")
         if r.get("name_guessed"):
             lines.append("The job has no card name; it was read off the title — check it "
                          "searched the right card.")

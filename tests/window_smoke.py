@@ -934,11 +934,12 @@ def one_push_checks(work):
     with open(job_path, "w", encoding="utf-8") as fh:
         _json.dump(job, fh)
     folders.save_settings(grader="Tester", batches_root=folder, recent={})
-    priced = []
+    priced, titles = [], []
     real = house_api.price_cards, house_api.list_rules
 
     def fake_price(cs, **kw):
         priced.append([(c["sku"], c["condition"], c["variant"]) for c in cs])
+        titles.append([c["title"] for c in cs])
         return {c["sku"]: {"sku": c["sku"], "suggested_pence": 599 if c["condition"] == "NM" else 499,
                            "n_comps": 6, "decision": "apply", "sales": [], "rule_key": "v1|x"}
                 for c in cs}
@@ -983,7 +984,11 @@ def one_push_checks(work):
         check(sorted(priced[-1]) == [("KO1", "NM", "Normal"), ("KO2", "LP", "Reverse Holofoil")],
               f"not priced again as graded / re-printed: {priced}")
         st = {tab.tv.set(i, "sku"): (tab.tv.set(i, "cond"), tab.tv.set(i, "title")) for i in tab.tv.get_children()}
-        check(st["KO1"][0] == "LP→NM" and st["KO2"][1].endswith("→ Reverse Holofoil"), f"marks {st}")
+        check(st["KO1"][0] == "LP→NM" and st["KO1"][1] == "Card1 1/100 Set Pokemon NM  ✎"
+              and st["KO2"][1] == "Card2 2/100 Set Pokemon Reverse Holofoil LP  ✎", f"marks {st}")
+        check(sorted(titles[-1]) == ["Card1 1/100 Set Pokemon NM",
+                                     "Card2 2/100 Set Pokemon Reverse Holofoil LP"],
+              f"not searched by the title it will have: {titles}")
         check("1 condition change(s) and 1 printing change(s)" in tab.summary.cget("text"),
               tab.summary.cget("text"))
 
