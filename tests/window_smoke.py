@@ -633,7 +633,12 @@ def price_batch_checks(work):
               "cardnumber": f"{i}/100", "setName": "Set", "variant": "Normal", "condition": "NM",
               "price": "2.49", "status": "listed" if i == 1 else "processed",
               "inventoryId": f"i{i}", "imageUrls": {"front": f"https://scan/{i}.jpg"},
-              "databaseImageUrl": f"https://catalog/{i}.jpg"} for i in (1, 2, 3)]
+              "databaseImageUrl": f"https://catalog/{i}.jpg", "catalogSku": f"CS-{i}"}
+             for i in (1, 2, 3)]
+    # KP4 joins a listing already live; KP5 is a second copy of KP1.
+    cards.append(dict(cards[0], sku="KP4", catalogSku="CS-LIVE", inventoryId="i4",
+                      reuse={"values": {"price": 3.49}}))
+    cards.append(dict(cards[0], sku="KP5", inventoryId="i5"))
     job_path = os.path.join(folder, "job-KP.json")
     with open(job_path, "w", encoding="utf-8") as fh:
         _json.dump({"jobName": "KP", "jobId": "jp", "settings": {"tcg": "pokemon english"},
@@ -681,8 +686,8 @@ def price_batch_checks(work):
                 _time.sleep(0.03)
             root.update()
         tab.load(job_path)
-        wait(lambda: len(tab.tv.get_children()) == 3)
-        check(len(tab.tv.get_children()) == 3, "the job's cards are not listed")
+        wait(lambda: len(tab.tv.get_children()) == 5)
+        check(len(tab.tv.get_children()) == 5, "the job's cards are not listed")
         check(os.path.exists(os.path.join(folder, "pricebatch-KP.json")), "batch not saved beside the job")
         tab.price("unpriced")
         wait(lambda: not tab._busy() and tab.batch["rows"][0].get("comps"))
@@ -690,7 +695,10 @@ def price_batch_checks(work):
         check(len(sent) == 3 and sent[0]["name"] == "Card1" and sent[0]["number"] == "1/100",
               f"fields form not sent: {sent[:1]}")
         st = {tab.tv.set(i, "sku"): tab.tv.set(i, "status") for i in tab.tv.get_children()}
-        check(st == {"KP1": "Ready", "KP2": "Check first", "KP3": "Lookup failed"}, f"statuses {st}")
+        check(st == {"KP1": "Ready", "KP2": "Check first", "KP3": "Lookup failed",
+                     "KP4": "Joins a listing", "KP5": "Another copy"}, f"statuses {st}")
+        check(tab.tv.set("KP4", "price") == "joins £3.49" and tab.tv.set("KP5", "price") == "£4.99",
+              f"join and copy prices: {tab.tv.set('KP4', 'price')} {tab.tv.set('KP5', 'price')}")
 
         # The sales behind a check-first price: untick one, the figure is Comp Finder's.
         tab.tv.selection_set("KP2")
@@ -744,7 +752,7 @@ def price_batch_checks(work):
         with open(cpath, encoding="utf-8") as fh:
             ch = _json.load(fh)
         prices = {c["sku"]: c["value"] for c in ch["changes"] if c["field"] == "price"}
-        check(prices == {"KP1": "4.99", "KP2": "12.49"}, f"change file prices {prices}")
+        check(prices == {"KP1": "4.99", "KP2": "12.49", "KP5": "4.99"}, f"change file prices {prices}")
         check(any("held KP3" in m for m in said), f"the held card is not named: {said}")
 
         # Reopening keeps the work.

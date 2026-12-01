@@ -421,11 +421,15 @@ class PriceBatchTab(ttk.Frame):
             todo = [r for r in rows if r["sku"] in set(skus)]
         elif which == "selected":
             sel = set(self.tv.selection())
-            todo = [r for r in rows if r["sku"] in sel]
+            # A copy is priced through its first copy; a card joining a live
+            # listing is not priced at all.
+            leads = {(hb.lead_of(self.batch, s_) or {}).get("sku") for s_ in sel}
+            todo = [r for r in rows if r["sku"] in leads]
         elif which == "all":
-            todo = list(rows)
+            todo = [r for r in rows if hb.needs_price(r)]
         else:
-            todo = [r for r in rows if r.get("comps") is None or (r["comps"] or {}).get("error")]
+            todo = [r for r in rows if hb.needs_price(r)
+                    and (r.get("comps") is None or (r["comps"] or {}).get("error"))]
         todo = [r for r in todo if r.get("name")]
         if not todo:
             self.state_lbl.configure(text="Nothing to price.", foreground=ui.C["muted"])
@@ -502,13 +506,22 @@ class PriceBatchTab(ttk.Frame):
             if c:
                 comps_txt = (_p(comp_p) or "—") + (f" ({comp_n})" if comp_n is not None else "") \
                     + (" ✎" if picked else "")
-            d = hb.change_pence(r)
+            price, where = hb.shown_price(self.batch["rows"], r)
+            d = None if price is None or r.get("current") is None or where == "joins" \
+                else price - r["current"]
+            if where == "joins":
+                price_txt = f"joins {_p(price)}" if price is not None else "joins"
+                decision = "Listing keeps its price"
+            elif where == "copy":
+                price_txt = _p(price)
+                decision = f"Same as {r['copy_of']}"
+            else:
+                price_txt = _p(price) + (" ✎" if r.get("price_source") in ("typed", "picks") else "")
+                decision = hb.DECISION_TEXT.get(c.get("decision"), "") if c else ""
             tags = [st] + (["odd"] if n % 2 else [])
             self.tv.insert("", "end", iid=r["sku"], tags=tags, values=(
                 r["sku"], r["title"], r["condition"], _p(r.get("current")), comps_txt,
-                _p(r.get("price")) + (" ✎" if r.get("price_source") in ("typed", "picks") else ""),
-                "" if not d else f"{d / 100:+.2f}",
-                hb.DECISION_TEXT.get(c.get("decision"), "") if c else "",
+                price_txt, "" if not d else f"{d / 100:+.2f}", decision,
                 hb.STATUS_TEXT.get(st, st)))
         keep = [s for s in sel if self.tv.exists(s)]
         if keep:
@@ -553,6 +566,15 @@ class PriceBatchTab(ttk.Frame):
                  + f" · {r['condition']}" + (" (your grade)" if r.get("graded") else ""),
                  f"CardUploader: {_p(r.get('current')) or '—'}"
                  + (" · LISTED — a change pushes to eBay" if r.get("listed") else "")]
+        if r.get("joins"):
+            lines.append(f"JOINS YOUR LIVE LISTING ({r.get('catalog_sku') or 'same SKU'}) at "
+                         f"{_p(r.get('join_price')) or 'its price'}: no price needed — the "
+                         "listing keeps its own, and the change file leaves this card alone.")
+        elif r.get("copy_of"):
+            lead = hb.lead_of(self.batch, r["sku"]) or {}
+            lines.append(f"Another copy of {r['copy_of']} ({r.get('catalog_sku')}): one listing, "
+                         f"one price — {_p(lead.get('price')) or 'not priced yet'}. Price "
+                         f"{r['copy_of']}; a price typed here goes on {r['copy_of']}.")
         if r.get("name_guessed"):
             lines.append("The job has no card name; it was read off the title — check it "
                          "searched the right card.")
@@ -572,12 +594,14 @@ class PriceBatchTab(ttk.Frame):
             if c.get("flags"):
                 lines.append("Flags: " + ", ".join(f.replace("_", " ") for f in c["flags"]))
         else:
-            lines.append("Not priced yet — £ Price batch.")
+            if hb.needs_price(r):
+                lines.append("Not priced yet — £ Price batch.")
         lines.append(f"Status: {hb.STATUS_TEXT.get(hb.status(r), '')}"
                      + (f" · price {'typed' if r.get('price_source') == 'typed' else 'from your picks'}"
                         if r.get("price_source") in ("typed", "picks") else ""))
         self.facts.configure(text="\n".join(lines))
-        self.price_var.set(f"{r['price'] / 100:.2f}" if r.get("price") is not None else "")
+        shown, where = hb.shown_price(self.batch["rows"], r)
+        self.price_var.set("" if where == "joins" or shown is None else f"{shown / 100:.2f}")
         ev = c.get("evidence") or []
         on = {e["id"] for e in hb.chosen(r)}
         for n, e in enumerate(ev):
@@ -603,6 +627,10 @@ class PriceBatchTab(ttk.Frame):
     def set_price(self):
         r = self._row(self.focus_sku)
         if not r:
+            return
+        if r.get("joins"):
+            messagebox.showinfo("Your price", "This card joins a listing you already have, which "
+                                "keeps its own price — nothing to set here.", parent=self)
             return
         text = self.price_var.get().strip()
         if not text:

@@ -67,13 +67,15 @@ DECISION_TEXT = {"apply": "Apply", "terapeak": "Check Terapeak", "keep": "Keep c
                  "hold": "Lookup failed"}
 STATUS_TEXT = {"unpriced": "Not priced", "ready": "Ready", "thin": "Check first",
                "checked": "Checked ✓", "needsprice": "Needs a price",
-               "toolow": "Under £0.99", "failed": "Lookup failed", "same": "No change"}
+               "toolow": "Under £0.99", "failed": "Lookup failed", "same": "No change",
+               "joins": "Joins a listing", "copy": "Another copy"}
 #: Statuses whose price may go in the change file.
 SENDABLE = {"ready", "checked"}
 
 FILTERS = (("all", "All"), ("unpriced", "Not priced"), ("thin", "Check first"),
            ("checked", "Checked"), ("ready", "Ready"), ("needsprice", "Needs a price"),
-           ("failed", "Lookup failed"), ("changes", "Price changes"), ("same", "No change"))
+           ("failed", "Lookup failed"), ("changes", "Price changes"), ("same", "No change"),
+           ("joins", "Joins a listing"), ("copy", "Another copy"))
 SORTS = (("attention", "Needs attention first"), ("sku", "SKU"), ("name", "Name"),
          ("price-desc", "Your price, highest"), ("comps-desc", "Sold comps, highest"),
          ("change-desc", "Biggest change"))
@@ -196,6 +198,13 @@ def row_from_card(c, game, language, condition=None, variant=None):
         "inventory_id": c.get("inventoryId") or "",
         "image": imgs.get("front") or "",
         "image_db": c.get("databaseImageUrl") or "",
+        # CardUploader's listing key: one card, printing and condition. Copies
+        # sharing it go up as ONE listing; `reuse` says the key is already
+        # live from an earlier job — the card joins that listing at its price.
+        "catalog_sku": str(c.get("catalogSku") or ""),
+        "joins": bool(c.get("reuse")),
+        "join_price": _join_price(c),
+        "copy_of": "",
         "comps": None,
         "price": None,
         "price_source": None,
@@ -207,6 +216,45 @@ def row_from_card(c, game, language, condition=None, variant=None):
     }
 
 
+def _join_price(c):
+    """The price of the listing a card joins: CardUploader's reuse values, else its 'previous' fill."""
+    reuse = c.get("reuse") or {}
+    p = pence(((reuse.get("values") or {}) if isinstance(reuse, dict) else {}).get("price"))
+    fill = c.get("priceFill") or {}
+    if p is None and isinstance(fill, dict) and fill.get("source") == "previous":
+        p = pence(fill.get("price"))
+    return p
+
+
+def link_copies(rows):
+    """
+    Rows sharing a catalogue SKU are one listing. If any of them joins a live
+    listing they all do (it is one key). Otherwise the first by SKU is the one
+    priced and the rest are its copies (`copy_of`), which take its price.
+    """
+    groups = {}
+    for r in rows:
+        if r.get("catalog_sku"):
+            groups.setdefault(r["catalog_sku"], []).append(r["sku"])
+    by_sku = {r["sku"]: dict(r, copy_of="") for r in rows}
+    for skus in groups.values():
+        members = [by_sku[s] for s in sorted(skus, key=_sku_key)]
+        if any(m.get("joins") for m in members):
+            price = next((m["join_price"] for m in members if m.get("join_price") is not None), None)
+            for m in members:
+                m.update(joins=True, join_price=m.get("join_price") if m.get("join_price") is not None
+                         else price)
+            continue
+        for m in members[1:]:
+            m["copy_of"] = members[0]["sku"]
+    return [by_sku[r["sku"]] for r in rows]
+
+
+def needs_price(r):
+    """Whether a row is priced at all: not a card joining a live listing, not a copy of another row."""
+    return not r.get("joins") and not r.get("copy_of")
+
+
 def new_batch(job, job_path="", grades=None, settings=None, printings=None):
     """
     A fresh batch from a job; `grades` is {sku: listing condition} and
@@ -214,8 +262,9 @@ def new_batch(job, job_path="", grades=None, settings=None, printings=None):
     """
     game, language = game_of(job), language_of(job)
     grades, printings = grades or {}, printings or {}
-    rows = [row_from_card(c, game, language, grades.get(c.get("sku")), printings.get(c.get("sku")))
-            for c in variants.job_cards(job) if c.get("sku")]
+    rows = link_copies([row_from_card(c, game, language, grades.get(c.get("sku")),
+                                      printings.get(c.get("sku")))
+                        for c in variants.job_cards(job) if c.get("sku")])
     s = {"any_language": False, "overseas": False, "depth": 3}
     s.update(settings or {})
     return {"version": VERSION, "kind": KIND, "jobId": job.get("jobId") or "",
@@ -244,7 +293,8 @@ def merge_job(batch, job, grades=None, printings=None):
             continue
         keep = dict(old)
         for k in ("title", "name", "name_guessed", "number", "set", "year",
-                  "current", "listed", "inventory_id", "image", "image_db", "variant_chosen"):
+                  "current", "listed", "inventory_id", "image", "image_db", "variant_chosen",
+                  "catalog_sku", "joins", "join_price"):
             keep[k] = f.get(k)
         if f["variant"] != old.get("variant"):
             # Another printing is another card: its comps were for the old one.
@@ -256,7 +306,7 @@ def merge_job(batch, job, grades=None, printings=None):
             keep = _drop_comps(keep)
         rows.append(keep)
     gone = sorted(set(by_sku) - {f["sku"] for f in fresh})
-    batch = dict(batch, rows=rows, updated=_now())
+    batch = dict(batch, rows=link_copies(rows), updated=_now())
     return batch, added, gone
 
 
@@ -450,6 +500,10 @@ def is_thin(r):
 
 
 def status(r):
+    if r.get("joins"):
+        return "joins"
+    if r.get("copy_of"):
+        return "copy"
     c = r.get("comps")
     if c is None and r.get("price") is None:
         return "unpriced"
@@ -482,9 +536,26 @@ def _map(batch, skus, f):
     return dict(batch, rows=rows, updated=_now())
 
 
+def lead_of(batch, sku):
+    """The row a price is set on: a copy's first copy; None for a card joining a listing."""
+    by_sku = {r["sku"]: r for r in batch["rows"]}
+    r = by_sku.get(sku)
+    if r is None or r.get("joins"):
+        return None
+    return by_sku.get(r.get("copy_of")) or r
+
+
 def set_price(batch, sku, p):
-    """A price you typed (pence), or None to clear it."""
-    return _map(batch, {sku}, lambda r: dict(r, price=p, price_source="typed" if p is not None else None))
+    """
+    A price you typed (pence), or None to clear it. On a copy it is set on
+    the first copy, which they all follow; a card joining a live listing
+    takes none — the listing keeps its price.
+    """
+    lead = lead_of(batch, sku)
+    if lead is None:
+        return batch
+    return _map(batch, {lead["sku"]},
+                lambda r: dict(r, price=p, price_source="typed" if p is not None else None))
 
 
 def mark_checked(batch, skus, on=True):
@@ -501,6 +572,8 @@ def bulk(batch, skus, op, value=None):
     ops: comps, compsPct (value = ±pct), price (value = pence), ladder,
     current, clear, check, uncheck.
     """
+    priced = {r["sku"] for r in batch["rows"] if needs_price(r)}
+    skus = [s for s in skus if s in priced]
     if op == "check":
         return mark_checked(batch, skus, True)
     if op == "uncheck":
@@ -543,13 +616,33 @@ def set_settings(batch, any_language=None, overseas=None):
 
 # ------------------------------------------------------------------ the view
 
+def shown_price(rows, r):
+    """(pence, where it comes from) a row will list at: its own, its first copy's, or the listing it joins."""
+    if r.get("joins"):
+        return r.get("join_price"), "joins"
+    if r.get("copy_of"):
+        lead = next((x for x in rows if x["sku"] == r["copy_of"]), None)
+        return (lead or {}).get("price"), "copy"
+    return r.get("price"), "own"
+
+
+def sends(rows, r):
+    """Whether the change file carries a price for this row."""
+    if r.get("joins"):
+        return False
+    lead = next((x for x in rows if x["sku"] == r["copy_of"]), None) if r.get("copy_of") else r
+    if lead is None or status(lead) not in SENDABLE:
+        return False
+    return lead.get("price") is not None and lead["price"] != r.get("current")
+
+
 def filter_rows(rows, flt="all", q=""):
     words = _norm(q).split()
     out = []
     for r in rows:
         st = status(r)
         if flt == "changes":
-            if not (st in SENDABLE and change_pence(r)):
+            if not sends(rows, r):
                 continue
         elif flt == "thin":
             if st != "thin":
@@ -571,7 +664,7 @@ def _sku_key(sku):
 
 def sort_rows(rows, sort="attention"):
     rank = {"failed": 0, "unpriced": 1, "needsprice": 1, "toolow": 1, "thin": 2,
-            "checked": 3, "ready": 3, "same": 4}
+            "checked": 3, "ready": 3, "same": 4, "copy": 5, "joins": 6}
     keyf = {
         "attention": lambda r: (rank.get(status(r), 5), _sku_key(r["sku"])),
         "sku": lambda r: _sku_key(r["sku"]),
@@ -591,16 +684,26 @@ def ticked_on_screen(ticked, shown):
 
 
 def totals(rows):
-    t = {"cards": len(rows), "priced": 0, "value": 0, "by_status": {}, "changes": 0,
-         "to_check": 0}
+    """`cards` is the rows to price — not a card joining a listing, not a second copy."""
+    t = {"cards": 0, "rows": len(rows), "priced": 0, "value": 0, "by_status": {}, "changes": 0,
+         "to_check": 0, "joins": 0, "copies": 0}
     for r in rows:
         st = status(r)
         t["by_status"][st] = t["by_status"].get(st, 0) + 1
+        p, _ = shown_price(rows, r)
+        if p is not None:
+            t["value"] += p
+        if sends(rows, r):
+            t["changes"] += 1
+        if st == "joins":
+            t["joins"] += 1
+            continue
+        if st == "copy":
+            t["copies"] += 1
+            continue
+        t["cards"] += 1
         if r.get("price") is not None:
             t["priced"] += 1
-            t["value"] += r["price"]
-        if st in SENDABLE and change_pence(r):
-            t["changes"] += 1
         if st == "thin":
             t["to_check"] += 1
     return t
@@ -608,7 +711,12 @@ def totals(rows):
 
 def summary_line(rows):
     t = totals(rows)
-    parts = [f"{t['cards']} cards", f"{t['priced']} priced", f"value {money(t['value'])}"]
+    parts = [f"{t['rows']} cards", f"{t['priced']} of {t['cards']} to price priced",
+             f"value {money(t['value'])}"]
+    if t["joins"]:
+        parts.append(f"{t['joins']} join a listing")
+    if t["copies"]:
+        parts.append(f"{t['copies']} copies follow their first")
     if t["to_check"]:
         parts.append(f"{t['to_check']} to check")
     if t["changes"]:
@@ -621,7 +729,8 @@ def stage(batch):
     t = totals(batch["rows"])
     if not t["cards"]:
         return "Empty"
-    n_priced = sum(1 for r in batch["rows"] if r.get("comps") or r.get("price") is not None)
+    n_priced = sum(1 for r in batch["rows"] if needs_price(r)
+                   and (r.get("comps") or r.get("price") is not None))
     if not n_priced:
         return "Not priced"
     if n_priced < t["cards"]:
@@ -639,8 +748,26 @@ def price_changes(batch):
     CardUploader's. Returns (changes, held) where held is [(sku, why)].
     """
     changes, held = [], []
-    for r in batch["rows"]:
+    rows = batch["rows"]
+    by_sku = {r["sku"]: r for r in rows}
+    for r in rows:
         st = status(r)
+        if st == "joins":
+            continue                    # the listing keeps its own price
+        if st == "copy":
+            lead = by_sku.get(r["copy_of"]) or {}
+            lst = status(lead)
+            if lst not in SENDABLE and lst != "same":
+                held.append((r["sku"], f"copy of {r['copy_of']}: {STATUS_TEXT.get(lst, lst)}"))
+                continue
+            if lead.get("price") is None or lead["price"] == r.get("current"):
+                continue
+            changes.append(variants.change(r["sku"], "price", pounds(lead["price"]),
+                                           old=pounds(r["current"]) if r.get("current") is not None
+                                           else "", inventory_id=r.get("inventory_id", ""),
+                                           listed=r.get("listed"),
+                                           why=f"same listing as {r['copy_of']}"))
+            continue
         if st == "same":
             continue
         if st not in SENDABLE:

@@ -214,6 +214,10 @@ prices on Market. Read-only: changes still go through the change file and the ex
 5. Write change file — the Ready and Checked prices that differ from CardUploader's, with
    your grades and variant decisions — then the extension's Apply a change file.
 
+Joins a listing: CardUploader is adding the card to a listing you already have, which keeps
+its price — it is never priced and the change file leaves it alone. Another copy: a second
+copy of a card in this batch; the first copy is priced and the rest follow it.
+
 A price you typed is never overwritten by pricing again; new sales drop old picks and
 Checked marks, since those were about the old sales."""),
 

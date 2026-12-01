@@ -820,6 +820,13 @@ Then work the list, card by card or in bulk:
   graded, lots, another language or printing, words you choose), kept in Comp
   Finder and applied wherever the card is priced. The card is priced again at
   once, from cache.
+- **Cards that need no price of their own.** A card CardUploader marks as
+  reusing a catalogue SKU already live from an earlier job (`reuse` in the
+  job data) **joins that listing**: it shows "joins £2.49", is never priced,
+  and the change file leaves it alone, since the listing keeps its price.
+  Copies of one card in the same job (one catalogue SKU) are one listing:
+  only the first by SKU is priced, the rest show "Another copy" and take its
+  price in the change file (a price typed on a copy goes on the first).
 - **Pictures** — the card panel shows your scan, CardUploader's catalogue
   picture and the sold listing selected below, side by side. Comp Finder's
   sales carry no picture, so the sale's is read off its eBay page once and

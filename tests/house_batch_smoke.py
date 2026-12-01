@@ -231,6 +231,57 @@ def variant_checks(work):
     check(r3["KQ2"]["comps"] is not None, "an unchanged printing keeps its comps")
 
 
+def join_checks():
+    """A card joining a live listing takes no price; copies of one card take one."""
+    j = job()
+    cs = j["results"]["cards"]
+    cs[0]["catalogSku"] = "CS-AAA"
+    cs[1]["catalogSku"] = "CS-JOIN"
+    cs[1]["reuse"] = {"values": {"price": 3.49, "title": "Lugia 78/124 LP"}}
+    cs[2]["catalogSku"] = "CS-AAA"                        # KQ10: a second copy of KQ1
+    cs.append(dict(cs[0], sku="KQ3", inventoryId="i4", price="1.99"))   # and a third
+    cs.append({"sku": "KQ4", "title": "Natu 59/75", "cardName": "Natu", "catalogSku": "CS-FILL",
+               "price": "2.49", "priceFill": {"source": "previous", "price": 2.99},
+               "reuse": {"values": {"title": "Natu 59/75 LP"}}})
+    b = hb.new_batch(j)
+    rows = {r["sku"]: r for r in b["rows"]}
+    check(rows["KQ2"]["joins"] and rows["KQ2"]["join_price"] == 349, f"join {rows['KQ2']}")
+    check(rows["KQ4"]["joins"] and rows["KQ4"]["join_price"] == 299, "a join priced from 'previous'")
+    check(rows["KQ3"]["copy_of"] == "KQ1" and rows["KQ10"]["copy_of"] == "KQ1"
+          and not rows["KQ1"]["copy_of"], "copies follow the first by SKU")
+    check([hb.status(rows[s]) for s in ("KQ1", "KQ2", "KQ3", "KQ10")]
+          == ["unpriced", "joins", "copy", "copy"], "statuses")
+    check([r["sku"] for r in b["rows"] if hb.needs_price(r)] == ["KQ1"], "only KQ1 is priced")
+
+    b = hb.apply_results(b, {"KQ1": answer("KQ1", 599)})
+    changes, held = hb.price_changes(b)
+    got = {c["sku"]: (c["value"], c["old"]) for c in changes}
+    check(got == {"KQ1": ("5.99", 2.49), "KQ10": ("5.99", 2.49), "KQ3": ("5.99", 1.99)},
+          f"copies take the first's price; the join sends nothing: {got}")
+    check(not any(s in ("KQ2", "KQ4") for s, _ in held), "a join is not 'held', it is left alone")
+
+    # A typed price on a copy lands on its first; on a join it lands nowhere.
+    b2 = hb.set_price(b, "KQ10", 799)
+    check({r["sku"]: r["price"] for r in b2["rows"]}["KQ1"] == 799, "copy's price went to KQ1")
+    check(hb.set_price(b, "KQ2", 999) is b, "a join took a price")
+    b3 = hb.bulk(b, ["KQ2", "KQ3", "KQ1"], "price", 1099)
+    check({r["sku"]: r["price"] for r in b3["rows"]}["KQ2"] is None, "bulk priced a join")
+
+    # A check-first first copy holds its copies too.
+    b4 = hb.apply_results(b, {"KQ1": answer("KQ1", 599, decision="terapeak")})
+    _, held = hb.price_changes(b4)
+    check(("KQ3", "copy of KQ1: Check first") in held, f"held {held}")
+
+    t = hb.totals(b["rows"])
+    check((t["rows"], t["cards"], t["joins"], t["copies"], t["changes"]) == (5, 1, 2, 2, 3),
+          f"totals {t}")
+    check(t["value"] == 599 * 3 + 349 + 299, f"value counts copies and joins: {t['value']}")
+    check([r["sku"] for r in hb.filter_rows(b["rows"], "joins")] == ["KQ2", "KQ4"], "filter")
+    check(sorted(r["sku"] for r in hb.filter_rows(b["rows"], "changes")) == ["KQ1", "KQ10", "KQ3"],
+          "price changes filter")
+    check(hb.stage(b) == "Ready to push", f"stage {hb.stage(b)}")
+
+
 def client_checks():
     calls = []
 
@@ -288,6 +339,7 @@ def main():
     try:
         model_checks(work)
         variant_checks(work)
+        join_checks()
         client_checks()
     finally:
         shutil.rmtree(work, ignore_errors=True)
