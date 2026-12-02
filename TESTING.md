@@ -79,6 +79,19 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Cardmarket line: does **exact** match what Cardmarket's site shows for
       that print? Check 5 cards, including a 1st Edition / reverse / alt art.
 
+## 6b. Live lookup
+- [ ] Live lookup → API key… saves; the line under the buttons says Ready.
+- [ ] Open overlay: the frame's middle is see-through and clicks reach the stream.
+- [ ] Drag by the top bar, resize from ◢; close and reopen — it comes back where it was.
+- [ ] On a real stream: a card held still is read once (not again while held);
+      the next card is read; waving hands trigger nothing.
+- [ ] The panel's card and price are right; a two-printing card says "Comes as…".
+- [ ] A graded slab shows company, grade and cert.
+- [ ] On a 125%/150% scaled display the captured picture (small one in the panel)
+      is what is inside the frame, not offset.
+- [ ] The page lists every card; eBay sold / Card lookup / UK sold prices go to it.
+- [ ] Note how many seconds a first-time card takes, and a repeated one.
+
 ## 7. Market
 - [ ] Search sold for 5 cards you know well; do the suggested prices agree
       with your judgement?

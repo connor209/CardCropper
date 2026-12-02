@@ -1,0 +1,617 @@
+"""
+Live lookup: which card is being held up on a stream, and roughly what it is
+worth — fast enough to matter while the seller is still talking.
+
+The overlay (live_overlay.py) grabs the part of the screen a person has
+framed, a few times a second. This module decides when a frame is worth
+reading and what the card in it is:
+
+1. **When.** `StillDetector` waits for the picture to stop moving (a seller
+   holds a card still to show it) and only fires again once a DIFFERENT
+   still picture appears — so one card is one lookup, however long it is
+   held, and hands waving about cost nothing.
+2. **What.** `identify` sends the frame to Claude once and asks it to read
+   the card: name, number, set, printing, and a graded slab's label. Small
+   print on a compressed stream is where a model beats a hash.
+3. **Which catalogue card.** `lookup` searches the catalogue for what was
+   read and, where there is more than one candidate, ranks them by how alike
+   their pictures are to the frame (`catalog.rank_matches`) — the reading
+   picks the shortlist, the picture breaks the tie.
+4. **Prices.** Reference figures already on hand — Cardmarket's daily guide
+   and TCGplayer's market price from the catalogue — so the answer arrives
+   in a few seconds. They are a sense check, not a UK eBay price.
+
+What it cannot do, and says so on every answer: see condition, see foil on
+a flat picture with certainty, or tell a fake from a real card. A graded
+slab is priced as the raw card; the cert is read so a person can check it.
+
+No Tk here: the window is live_overlay.py, the page live_tab.py.
+"""
+
+import base64
+import concurrent.futures
+import csv
+import datetime as _dt
+import io
+import json
+import os
+import re
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+from PIL import Image
+
+from . import catalog
+
+#: The model that reads the card. Reading a name and number off a frame is a
+#: light task, so it runs at low effort: the answer is wanted in seconds.
+MODEL = "claude-opus-5-5"
+EFFORT = "low"
+#: Frames are downscaled to this before sending: enough to read a set number
+#: off a stream, and small enough to upload quickly.
+MAX_SIDE = 1024
+KEY_ENV = "ANTHROPIC_API_KEY"
+KEY_FILE = "anthropic-api-key.txt"
+HISTORY_FILE = "live-lookups.csv"
+
+GAMES = {"auto": "", "pokemon": "Pokémon", "yugioh": "Yu-Gi-Oh"}
+
+CAVEAT = ("Reference prices for an ungraded card in good condition. Condition, "
+          "fakes and foil cannot be judged through a stream.")
+
+
+# ---------------------------------------------------------------- credentials
+
+
+def settings_dir():
+    from . import conditioning
+    return conditioning.settings_dir()
+
+
+def key_path():
+    return os.path.join(settings_dir(), KEY_FILE)
+
+
+def api_key():
+    """The Anthropic API key: $ANTHROPIC_API_KEY, else the file in the settings folder."""
+    env = os.environ.get(KEY_ENV, "").strip()
+    if env:
+        return env
+    try:
+        with open(key_path(), encoding="utf-8-sig") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def save_api_key(key):
+    """Keep a pasted key in the settings folder (empty removes it)."""
+    path = key_path()
+    key = (key or "").strip()
+    if not key:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(key)
+
+
+def ready():
+    """'' when a lookup can run, else one line saying what is missing."""
+    try:
+        import anthropic  # noqa: F401
+    except ImportError:
+        return "The anthropic package is not installed (pip install anthropic)."
+    if not api_key() and not os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        # The SDK can also find an `ant auth login` profile; let it try.
+        prof = os.path.join(os.path.expanduser("~"), ".config", "anthropic")
+        if not os.path.isdir(prof):
+            return "No Anthropic API key — set one with “API key…”."
+    return ""
+
+
+def client():
+    import anthropic
+    key = api_key()
+    return anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
+
+
+# ---------------------------------------------------------------- when to read
+
+
+def thumb(img, size=48):
+    """A small grey copy of a frame: what motion and change are measured on."""
+    return np.asarray(img.convert("L").resize((size, size), Image.BILINEAR),
+                      dtype=np.float32)
+
+
+class StillDetector:
+    """
+    Feed it frames; it says when a new card has been held still.
+
+    `feed(img, now)` returns one of:
+
+    * "moving"  — the picture changed since the last frame;
+    * "blank"   — still, but nothing there (a flat colour, a black screen);
+    * "waiting" — still, not yet for long enough;
+    * "same"    — still, and the same picture that was last read;
+    * "new"     — still for HOLD seconds and unlike the last picture read:
+                  read this one. Fires once per picture.
+    """
+
+    #: Mean grey-level change (0-255) between frames that counts as movement.
+    MOTION = 7.0
+    #: How long a picture must hold still before it is read.
+    HOLD = 0.6
+    #: How unlike the last picture read a still one must be to be read again.
+    NEW_SCENE = 14.0
+    #: Below this spread of grey levels a frame has nothing on it.
+    BLANK = 6.0
+
+    def __init__(self):
+        self.prev = None
+        self.still_since = None
+        self.last_read = None
+
+    def reset(self):
+        """Forget the last picture read, so the current one is read again."""
+        self.last_read = None
+
+    def feed(self, img, now=None):
+        now = time.monotonic() if now is None else now
+        t = thumb(img)
+        prev, self.prev = self.prev, t
+        if prev is None or float(np.mean(np.abs(t - prev))) > self.MOTION:
+            self.still_since = now
+            return "moving"
+        if self.still_since is None:
+            self.still_since = now
+        if float(t.std()) < self.BLANK:
+            return "blank"
+        if now - self.still_since < self.HOLD:
+            return "waiting"
+        if self.last_read is not None and \
+                float(np.mean(np.abs(t - self.last_read))) < self.NEW_SCENE:
+            return "same"
+        self.last_read = t
+        return "new"
+
+
+# ---------------------------------------------------------------- reading it
+
+PROMPT = """This is a frame from a live-stream card sale. Read the ONE trading card
+being shown most prominently (in a hand, on a mat, in a sleeve, toploader or
+graded slab).{game_hint}
+
+Reply with JSON only, no prose:
+{{"card_visible": true|false,
+  "game": "pokemon|yugioh|mtg|onepiece|lorcana|sports|other",
+  "language": "en|ja|other",
+  "name": "<card name as printed, e.g. Charizard ex>",
+  "number": "<collector number exactly as printed, e.g. 199/165, SWSH050, LOB-EN005; empty if you cannot read it>",
+  "set": "<set name if printed or certain from the set symbol, else empty>",
+  "printing": "<normal|holo|reverse holo|1st edition|shadowless|cosmos|full art|secret|unknown>",
+  "graded": null | {{"company": "PSA|BGS|CGC|ACE|other", "grade": "<as on label>", "cert": "<cert number if legible, else empty>"}},
+  "box": [<left>, <top>, <right>, <bottom>],
+  "confidence": "high|medium|low",
+  "note": "<one short line: anything a buyer should double-check, else empty>"}}
+
+Rules: never guess a number you cannot read; leave it empty. "box" is the card's
+outline (the slab's card window for a graded card) as fractions 0-1 of the image.
+If no card is clearly shown, set card_visible false."""
+
+
+def _jpeg_b64(img, max_side=MAX_SIDE):
+    im = img.convert("RGB")
+    if max(im.size) > max_side:
+        im = im.copy()
+        im.thumbnail((max_side, max_side), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=88)
+    return base64.standard_b64encode(buf.getvalue()).decode("ascii")
+
+
+def parse_reading(text):
+    """The model's JSON answer → a tidy dict, or raises ValueError."""
+    m = re.search(r"\{.*\}", text or "", re.S)
+    if not m:
+        raise ValueError(f"no JSON in the answer: {(text or '')[:200]}")
+    d = json.loads(m.group(0))
+    out = {
+        "card_visible": bool(d.get("card_visible", True)),
+        "game": str(d.get("game") or "other").lower().strip(),
+        "language": str(d.get("language") or "en").lower().strip(),
+        "name": str(d.get("name") or "").strip(),
+        "number": str(d.get("number") or "").strip(),
+        "set": str(d.get("set") or "").strip(),
+        "printing": str(d.get("printing") or "unknown").lower().strip(),
+        "graded": None,
+        "box": None,
+        "confidence": str(d.get("confidence") or "low").lower().strip(),
+        "note": str(d.get("note") or "").strip(),
+    }
+    g = d.get("graded")
+    if isinstance(g, dict) and (g.get("company") or g.get("grade")):
+        out["graded"] = {k: str(g.get(k) or "").strip() for k in ("company", "grade", "cert")}
+    box = d.get("box")
+    if isinstance(box, (list, tuple)) and len(box) == 4:
+        try:
+            l, t, r, b = (min(1.0, max(0.0, float(v))) for v in box)
+            if r - l > 0.05 and b - t > 0.05:
+                out["box"] = (l, t, r, b)
+        except (TypeError, ValueError):
+            pass
+    if not out["name"]:
+        out["card_visible"] = False
+    return out
+
+
+def identify(img, game="auto", client_=None):
+    """Read the card in a frame with Claude. Returns parse_reading's dict, or raises."""
+    hint = GAMES.get(game, "")
+    content = [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                     "data": _jpeg_b64(img)}},
+        {"type": "text", "text": PROMPT.format(
+            game_hint=f" The stream is selling {hint} cards." if hint else "")},
+    ]
+    c = client_ or client()
+    response = c.beta.messages.create(
+        model=MODEL,
+        max_tokens=2000,
+        output_config={"effort": EFFORT},
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+        messages=[{"role": "user", "content": content}],
+    )
+    if response.stop_reason == "refusal":
+        raise RuntimeError("the model declined to read this frame")
+    text = "".join(b.text for b in response.content if b.type == "text")
+    return parse_reading(text)
+
+
+# ---------------------------------------------------------------- which card
+
+#: The reading's printing → the words catalog.parse_title understands.
+PRINT_QUERY = {"reverse holo": "Reverse Holo", "1st edition": "1st Edition",
+               "shadowless": "Shadowless", "cosmos": "Cosmos Holo"}
+
+
+def catalogue_game(reading, game="auto"):
+    """The catalogue to ask, or '' when no catalogue covers the card."""
+    g = reading.get("game", "")
+    if game in ("pokemon", "yugioh"):
+        g = game
+    if g == "pokemon":
+        return "pokemon-jp" if reading.get("language") == "ja" else "pokemon"
+    if g == "yugioh":
+        return "yugioh"
+    return ""
+
+
+def queries(reading):
+    """Searches to try, most specific first: name+number+set, name+number, name."""
+    name, number, set_ = reading["name"], reading["number"], reading["set"]
+    out = []
+    for q in (f"{name} {number} {set_}", f"{name} {number}", f"{name} {set_}", name):
+        q = re.sub(r"\s+", " ", q).strip()
+        if q and q not in out:
+            out.append(q)
+    return out
+
+
+def claimed_printing(reading):
+    """The printing as catalog.parse_title would read it from a title: a set of words."""
+    words = PRINT_QUERY.get(reading.get("printing", ""), "")
+    if not words:
+        return set()
+    return catalog.parse_title(f"{reading['name']} {words}").get("printing") or set()
+
+
+def crop_box(img, box):
+    """The card cut out of the frame by the model's box, padded a little."""
+    if not box:
+        return img
+    w, h = img.size
+    l, t, r, b = box
+    pw, ph = (r - l) * 0.04, (b - t) * 0.04
+    rect = (int(max(0, l - pw) * w), int(max(0, t - ph) * h),
+            int(min(1, r + pw) * w), int(min(1, b + ph) * h))
+    if rect[2] - rect[0] < 40 or rect[3] - rect[1] < 40:
+        return img
+    return img.crop(rect)
+
+
+@dataclass
+class Result:
+    when: str
+    status: str                     # ok, check, not found, no card, unsupported, error
+    reading: dict = field(default_factory=dict)
+    card: object = None             # catalog.CatalogCard
+    score: float | None = None      # picture likeness of the best candidate
+    candidates: int = 0
+    headline: str = ""              # the one line of prices that matters
+    lines: list = field(default_factory=list)       # further price lines
+    findings: list = field(default_factory=list)    # catalog.Finding-like (text, level)
+    ebay_url: str = ""
+    title: str = ""                 # an eBay-style title for the card
+    frame: object = None            # PIL: the card as captured
+    image: object = None            # PIL: the catalogue's picture
+    seconds: float = 0.0
+    error: str = ""
+
+    @property
+    def label(self):
+        r = self.reading or {}
+        if self.card is not None:
+            num = self.card.number
+            if self.card.game == "pokemon" and self.card.set_total and num.isdigit():
+                num = f"{num}/{self.card.set_total}"
+            return f"{self.card.name} {num} · {self.card.set_name}".strip()
+        return " ".join(p for p in (r.get("name"), r.get("number"), r.get("set")) if p) \
+            or "—"
+
+
+def numbers_agree(read, card):
+    """Is the number read off the card this catalogue card's number? (58/102 ~ 58, 058)"""
+    if not read or not card.number:
+        return False
+    if card.game == "yugioh":
+        return read.strip().upper() == card.number.strip().upper()
+    a = read.split("/")[0].strip().upper().lstrip("0")
+    b = card.number.strip().upper().lstrip("0")
+    return re.sub(r"\W", "", a) == re.sub(r"\W", "", b)
+
+
+def _finding(text, level="note"):
+    return catalog.Finding(text, level)
+
+
+def _load_images(cards, load_image):
+    def one(card):
+        try:
+            return card, load_image(card.image_small or card.image_large)
+        except Exception:                                   # noqa: BLE001
+            return card, None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        return list(pool.map(one, cards))
+
+
+def tcg_line(card, printing=""):
+    """TCGplayer market price(s) from the catalogue, the claimed printing first."""
+    m = (card.prices or {}).get("TCGplayer market (USD)")
+    if not isinstance(m, dict) or not m:
+        return ""
+    items = sorted(m.items(), key=lambda kv: (printing.lower() not in kv[0].lower(), kv[0]))
+    return "TCGplayer: " + " · ".join(f"{k} ${v:.2f}" for k, v in items[:4])
+
+
+def cardmarket_headline(found):
+    """'€12.40 trend' from cardmarket.price_for, the first figure it has."""
+    if not found:
+        return ""
+    if found.get("range"):
+        lo, hi = found["range"]
+        return f"€{lo:.2f}–€{hi:.2f} (Cardmarket, rarity unknown)"
+    for label, v in found.get("prices") or []:
+        if v:
+            what = f" {found['print']}" if found.get("print") and found["print"] != "Normal" \
+                else ""
+            return f"€{v:.2f} Cardmarket{what} {label.lower()}"
+    return ""
+
+
+def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_for=None,
+           limit=8):
+    """
+    A reading (from `identify`) → a Result: the catalogue card it is, its
+    reference prices and what a buyer should check. Never raises for a card
+    it cannot find — that is a Result too.
+    """
+    started = time.monotonic()
+    now = _dt.datetime.now().strftime("%H:%M:%S")
+    if not reading.get("card_visible"):
+        return Result(now, "no card", reading, frame=frame)
+    card_img = crop_box(frame, reading.get("box")) if frame is not None else None
+    res = Result(now, "not found", reading, frame=card_img)
+    title_guess = " ".join(p for p in (reading["name"], reading["number"], reading["set"]) if p)
+    res.ebay_url = catalog.ebay_sold_url(title_guess)
+    res.title = title_guess
+    graded = reading.get("graded")
+    if graded:
+        res.findings.append(_finding(
+            f"Graded slab: {graded.get('company', '')} {graded.get('grade', '')}".strip()
+            + (f", cert {graded['cert']}" if graded.get("cert") else "")
+            + ". Prices below are for the raw card — check the cert on the grader's site.",
+            "warn"))
+    if reading.get("note"):
+        res.findings.append(_finding(reading["note"], "note"))
+
+    cat_game = catalogue_game(reading, game)
+    if not cat_game:
+        res.status = "unsupported"
+        res.findings.append(_finding(
+            f"No catalogue for {reading.get('game') or 'this game'} yet — eBay sold "
+            "listings only.", "note"))
+        res.seconds = time.monotonic() - started
+        return res
+
+    found = []
+    for q in queries(reading):
+        for attempt in range(2):
+            # The catalogue answers 502 now and then; one quick retry saves
+            # falling back to a looser search that finds the wrong print.
+            try:
+                found = catalog.search(q, game=cat_game, limit=limit, get=get)
+                res.error = ""
+                break
+            except Exception as exc:                        # noqa: BLE001
+                res.error = str(exc)
+                found = []
+                if attempt == 0 and get is None:
+                    time.sleep(0.4)
+        if found:
+            break
+    # The number read off the card outranks the picture: a loose search finds
+    # every print of a name, and several share a picture.
+    same_number = [c for c in found if numbers_agree(reading.get("number", ""), c)]
+    if same_number:
+        found = catalog.Results(same_number, getattr(found, "query", ""))
+    res.candidates = len(found)
+    if not found:
+        res.findings.append(_finding("Nothing in the catalogue matches what was read.", "warn"))
+        res.seconds = time.monotonic() - started
+        return res
+
+    # The price of the likeliest card is fetched while the pictures are
+    # compared (TCGdex can take seconds); asked again only if another wins.
+    claimed = claimed_printing(reading)
+    printing_label = PRINT_QUERY.get(reading.get("printing", ""), "")
+    if price_for is None:
+        from . import cardmarket
+        price_for = cardmarket.price_for
+        describe = cardmarket.describe
+    else:
+        describe = lambda f: ""                             # noqa: E731
+
+    def price(card):
+        try:
+            return price_for(card, get=get, printing=claimed)
+        except Exception:                                   # noqa: BLE001
+            return None
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    early = pool.submit(price, found[0])
+    pool.shutdown(wait=False)
+
+    best, score = found[0], None
+    if card_img is not None and len(found) > 1:
+        if load_image is None:
+            from .variant_tab import fetch_image as load_image
+        pairs = _load_images(list(found)[:limit], load_image)
+        ranked = catalog.rank_matches(catalog.card_only(card_img), pairs)
+        if ranked:
+            score, best = ranked[0]
+        images = {c.id: im for c, im in pairs}
+        res.image = images.get(best.id)
+    elif load_image is not None or card_img is not None:
+        try:
+            if load_image is None:
+                from .variant_tab import fetch_image as load_image
+            res.image = load_image(best.image_small or best.image_large)
+        except Exception:                                   # noqa: BLE001
+            res.image = None
+        if res.image is not None and card_img is not None:
+            score = catalog.similarity(catalog.fingerprint(catalog.card_only(card_img)),
+                                       catalog.fingerprint(res.image))
+    res.card, res.score = best, score
+
+    # Sure when the number was read and agrees, or the picture clearly matches.
+    number_agrees = numbers_agree(reading["number"], best)
+    picture_agrees = score is not None and score >= catalog.SAME_CARD
+    res.status = "ok" if (number_agrees or picture_agrees) and \
+        reading.get("confidence") != "low" else "check"
+    if res.status == "check":
+        why = []
+        if not reading["number"]:
+            why.append("the number could not be read")
+        elif not number_agrees:
+            why.append(f"the number read ({reading['number']}) is not the catalogue's")
+        if score is not None and not picture_agrees:
+            why.append("the picture is only a partial match")
+        if reading.get("confidence") == "low":
+            why.append("the reading was unsure")
+        res.findings.insert(0, _finding("Check the match: " + "; ".join(why or ["unsure"])
+                                        + ".", "warn"))
+
+    # Prices: what is already on hand, nothing slow.
+    cm = early.result() if best is found[0] else price(best)
+    head = cardmarket_headline(cm)
+    tcg = tcg_line(best, printing_label or reading.get("printing", ""))
+    ref = catalog.ref_price(best)
+    res.headline = head or (tcg.replace("TCGplayer: ", "") + " TCGplayer" if tcg else "") \
+        or (f"{ref} reference" if ref else "No reference price")
+    if cm and describe(cm):
+        res.lines.append(describe(cm))
+    if tcg:
+        res.lines.append(tcg)
+
+    # The printing: the usual way a buyer pays the wrong price.
+    if len(best.printings) > 1:
+        shown = reading.get("printing", "unknown")
+        res.findings.append(_finding(
+            f"Comes as {', '.join(best.printings)}. "
+            + (f"Read as {shown} — confirm on the card." if shown != "unknown"
+               else "Which one this is cannot be seen from here — ask."), "warn"))
+    if claimed:
+        # Only the case the printing note above does not cover: the printing
+        # read off the card is not one the catalogue says was made.
+        have = {p.lower() for p in best.printings}
+        if have and not any(PRINT_QUERY.get(reading["printing"], "").lower() in p
+                            for p in have):
+            res.findings.append(_finding(
+                f"Read as {reading['printing']}, but the catalogue lists only "
+                f"{', '.join(best.printings)} — ask, or check the set.", "warn"))
+    res.title = catalog.title_for(best, printing_label)
+    res.ebay_url = catalog.ebay_sold_url(res.title)
+    res.seconds = time.monotonic() - started
+    return res
+
+
+def run(frame, game="auto", client_=None, **kw):
+    """identify + lookup for one frame, never raising: an error is a Result."""
+    started = time.monotonic()
+    try:
+        reading = identify(frame, game=game, client_=client_)
+        res = lookup(reading, frame, game=game, **kw)
+    except Exception as exc:                                # noqa: BLE001
+        res = Result(_dt.datetime.now().strftime("%H:%M:%S"), "error", frame=frame,
+                     error=str(exc) or exc.__class__.__name__)
+    res.seconds = time.monotonic() - started
+    return res
+
+
+# ---------------------------------------------------------------- history
+
+HISTORY_COLUMNS = ("date", "time", "status", "name", "number", "set", "printing", "graded",
+                   "price", "tcgplayer", "match", "ebay")
+
+
+def history_row(res, date=None):
+    r = res.reading or {}
+    g = r.get("graded") or {}
+    card = res.card
+    return {
+        "date": date or _dt.date.today().isoformat(),
+        "time": res.when,
+        "status": res.status,
+        "name": card.name if card else r.get("name", ""),
+        "number": card.number if card else r.get("number", ""),
+        "set": card.set_name if card else r.get("set", ""),
+        "printing": r.get("printing", ""),
+        "graded": " ".join(p for p in (g.get("company"), g.get("grade")) if p),
+        "price": res.headline,
+        "tcgplayer": tcg_line(card).replace("TCGplayer: ", "") if card else "",
+        "match": f"{res.score:.2f}" if res.score is not None else "",
+        "ebay": res.ebay_url,
+    }
+
+
+def record(res, path=None):
+    """Append a lookup to live-lookups.csv in the settings folder. Failing is not an error."""
+    if res.status in ("no card", "error"):
+        return
+    path = path or os.path.join(settings_dir(), HISTORY_FILE)
+    try:
+        new = not os.path.exists(path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=HISTORY_COLUMNS)
+            if new:
+                w.writeheader()
+            w.writerow(history_row(res))
+    except OSError:
+        pass

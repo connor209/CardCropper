@@ -861,6 +861,15 @@ def main():
     except Exception:                                       # noqa: BLE001
         traceback.print_exc()
         lookup = None
+    try:
+        from .live_tab import LiveTab
+        sh_.add_page("live", lambda m: LiveTab(m, actions={
+            "show": lambda: sh_.show("live"),
+            "lookup": lambda title: lookup is not None and (sh_.show("lookup"),
+                                                            lookup.search(title)),
+            "market": lambda title: (sh_.show("prices"), prices.lookup(title))}))
+    except Exception:                                       # noqa: BLE001
+        traceback.print_exc()
     lib.open_in_grade = lambda path: (sh_.show("grade"), grade.load(path))
     if lookup is not None:
         condition.check_catalogue = lambda folder: (sh_.show("lookup"),

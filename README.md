@@ -1080,6 +1080,53 @@ not look like their title — a wrong match, a mistyped title, scans paired
 with the wrong card — are listed first as MISMATCH, then *check*, then *ok*.
 Double-click one to open it in Card lookup with its scan matched.
 
+### Live lookup (watching a stream)
+
+A see-through frame that sits on top of everything, dragged over a live
+stream — eBay Live, Whatnot, anything on screen — that reads the card being
+held up and shows rough market values beside it within a few seconds. It is
+for buying: knowing what a card is, and roughly what it is worth, before the
+auctioneer's patter does the pricing for you.
+
+**Live lookup → Open overlay.** Drag the frame by its dark top bar over the
+place the seller shows cards and resize it from the ◢ corner; tighter around
+the card reads better. Clicks inside the frame go through to the stream.
+
+- **When it reads.** The screen inside the frame is looked at about three
+  times a second, but a card is only read once the picture has *held still*
+  for about half a second and is *different* from the last picture read. A
+  card shown for ten seconds is one lookup; hands moving cost nothing. ⟳
+  reads the picture now; ⏸ pauses.
+- **How it reads.** The frame is sent once to Claude (`live.MODEL`, at low
+  effort), which reads the name, collector number, set, printing, and a
+  graded slab's company, grade and cert. That answer is searched in the
+  catalogue, the candidates are narrowed to the number read, and any tie is
+  broken by comparing pictures (`catalog.rank_matches`). It needs an Anthropic
+  API key: **API key…** on the page, or `ANTHROPIC_API_KEY`. Each card read
+  is one short request.
+- **Prices.** Today's Cardmarket guide and TCGplayer's market price — the
+  figures already on hand, so the answer is quick. They are **reference
+  prices, not UK eBay prices**; pick the card in the list and **UK sold
+  prices** to search eBay UK sales on the Market page.
+- **What it flags.** A card that exists in more than one printing ("Comes as
+  Normal, Reverse Holo — ask"), a printing read off the card that the
+  catalogue says was never made, a match it is not sure of (the number not
+  read, or the picture only a partial match), and a graded slab — whose cert
+  should be checked on the grader's site; the price shown is the raw card's.
+- **What it cannot see.** Condition, foil on a flat picture, or a fake. It
+  says so under every answer.
+
+Every card read is listed on the page (newest first) and appended to
+`live-lookups.csv` in the settings folder, with its prices and an eBay sold
+link. Pokémon and Yu-Gi-Oh are looked up in the catalogue; other games are
+read and get an eBay sold link only.
+
+The frame's middle is see-through on Windows only (elsewhere it is dimmed and
+hidden for the instant each frame is captured). On a scaled display (125%,
+150%) the capture is converted from Tk's coordinates to the screen's pixels by
+a scale measured when the overlay opens; a frame dragged onto a second monitor
+with a different scaling may capture slightly off.
+
 ### 6. Push to CardUploader (`--cli changes`, then the extension)
 
 **Write change file** gathers the condition changes (from the grades, after

@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -257,6 +258,10 @@ def http_get(url, headers=None):
                 break
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             last = exc
+            # A certificate the site let expire is not going to renew itself
+            # in the next three seconds: waiting only delays the fallback.
+            if isinstance(getattr(exc, "reason", None), ssl.SSLCertVerificationError):
+                break
         if attempt < RETRIES:
             time.sleep(1.5 * (attempt + 1))
     raise last
@@ -286,7 +291,9 @@ def fetch_json(url, headers=None, get=None, max_age=CACHE_DAYS * 86400):
         if stale is not None:
             return stale
         raise
-    if isinstance(data, dict) and not data.get("error"):
+    # TCGdex answers with a list; the other catalogues with a dict, which
+    # carries "error" for a 400/404 that should not be remembered.
+    if isinstance(data, list) or (isinstance(data, dict) and not data.get("error")):
         try:
             os.makedirs(d, exist_ok=True)
             tmp = path + ".tmp"

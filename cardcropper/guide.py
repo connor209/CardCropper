@@ -19,7 +19,7 @@ GROUPS = (
     ("", ("home", "batches")),
     ("1 · Scan", ("folders", "split", "crop")),
     ("2 · Grade", ("condition", "grade", "library")),
-    ("3 · List & price", ("carduploader", "pricebatch", "variants", "lookup", "prices",
+    ("3 · List & price", ("carduploader", "pricebatch", "variants", "lookup", "live", "prices",
                           "terapeak", "batch")),
 )
 
@@ -160,6 +160,25 @@ Match a scan… compares a scan with every result and ranks them — it tells yo
 it is, not which printing (a scan cannot show foil).
 
 Price this on eBay sends the card to the Market page."""),
+
+    "live": dict(
+        label="Live lookup", icon="◉",
+        title="Live lookup — what is on the stream",
+        lead="A see-through frame over a live stream that reads the card being shown and gives rough market values.",
+        guide="""\
+Open overlay, then drag the frame (by its dark top bar) over the place the seller shows
+cards, and resize it from the ◢ corner. Tighter around the card reads better.
+
+When the picture holds still, the card is read once — by Claude, from the frame — and
+matched to the catalogue. Its reference prices appear beside the frame within seconds:
+Cardmarket's daily guide and TCGplayer. ⟳ reads the picture now; ⏸ pauses.
+
+Every card read is listed here and kept in live-lookups.csv. Pick one for eBay sold
+listings, Card lookup (all its printings), or UK sold prices on the Market page.
+
+What it cannot see through a stream: condition, foil on a flat picture, or a fake. A
+card that comes in more than one printing is flagged — ask which one it is. A graded
+slab's cert is read so it can be checked; the price shown is for the raw card."""),
 
     "prices": dict(
         label="Market", icon="£",
