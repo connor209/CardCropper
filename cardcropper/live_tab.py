@@ -137,9 +137,12 @@ class LiveTab(ttk.Frame):
 
     def on_show(self):
         problem = live.ready()
+        from . import card_index
+        pics = card_index.describe()
         self.ready_lbl.configure(
             text=problem or f"Ready. Cards are read by {live.MODEL}; prices are Cardmarket's "
-                            "daily guide and TCGplayer, as reference only.")
+                            "daily guide and TCGplayer, as reference only."
+                            + (f" {pics}" if pics else ""))
 
     def game(self):
         return GAME_LABELS.get(self.game_var.get(), "auto")
@@ -148,6 +151,7 @@ class LiveTab(ttk.Frame):
         if self.overlay is not None and not self.overlay.closed:
             self.overlay.close()
             return
+        self._load_index()
         from .live_overlay import LiveOverlay
         self.overlay = LiveOverlay(self.winfo_toplevel(), game=self.game,
                                    on_result=self.add, on_close=self._closed,
@@ -157,7 +161,24 @@ class LiveTab(ttk.Frame):
                                    geometry=folders.load_settings().get("live_geometry"))
         self.open_btn.configure(text="Close overlay")
 
+    def _load_index(self):
+        """Fetch/load the picture index off the window's thread, ready for the first card."""
+        import threading
+        from . import card_index
+
+        t = threading.Thread(target=card_index.current, daemon=True)
+        t.start()
+
+        def check():                        # Tk only from its own thread: look back later
+            if t.is_alive():
+                self.after(500, check)
+            else:
+                self.on_show()
+        self.after(500, check)
+
     def _closed(self, geometry):
+        from . import card_index
+        card_index.flush()
         folders.save_settings(live_geometry=geometry)
         for res in self.results.values():
             if (res.uk or {}).get("pending"):

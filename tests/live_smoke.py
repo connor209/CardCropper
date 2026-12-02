@@ -160,6 +160,9 @@ PRINTINGS = [printing(1, "60", ["Gnaw", "Thunder Jolt"], date="1999/01/09"),
              printing(4, "80", ["Electro Ball"], date="2021/02/02"),
              printing(5, "60", ["Gnaw", "Thunder Jolt"], date="2016/11/02")]
 ART = {f"img{i}.png": synthetic(100 + i) for i in range(1, 6)}
+RAICHU = dict(printing(6, "90", ["Thunder"]), id="raichu-1", name="Raichu",
+              images={"small": "raichu.png"})
+ART["raichu.png"] = synthetic(300)
 
 
 class PrintingsGet:
@@ -175,6 +178,9 @@ class PrintingsGet:
             check("hp" in q["select"][0] and "attacks" in q["select"][0], "hp asked for")
             check(q["pageSize"] == ["250"], "every printing asked for")
             return {"data": PRINTINGS}
+        if q.get("q", [""])[0].startswith("(id:"):         # the picture search's cards
+            want = q["q"][0]
+            return {"data": [p for p in PRINTINGS + [RAICHU] if f'id:"{p["id"]}"' in want]}
         return {"data": []}
 
 
@@ -235,6 +241,122 @@ def printings_checks():
 
     sheet = live.contact_sheet([ART[f"img{i}.png"] for i in range(1, 6)] + [None])
     check(sheet.size == (4 * 188 + 8, 2 * 258 + 8), sheet.size)
+
+
+def index_checks(work):
+    from cardcropper import card_index as ci
+    import numpy as np
+    # The vectorised score is catalog.similarity, card for card.
+    pics = [synthetic(i) for i in range(400, 406)] + list(ART.values())
+    fps = [catalog.fingerprint(im) for im in pics]
+    packed = [ci.pack(f) for f in fps]
+    bits = np.stack([b for b, _ in packed])
+    hists = np.stack([h for _, h in packed])
+    many = ci.scores(fps[0], bits, hists)
+    one = [catalog.similarity(fps[0], f) for f in fps]
+    check(np.allclose(many, one, atol=2e-3), (many, one))
+
+    ids = [f"other-{i}" for i in range(6)] + [p["id"] for p in PRINTINGS] + ["raichu-1"]
+    names = ["Other"] * 6 + ["Pikachu"] * 5 + ["Raichu"]
+    idx = ci.Index(ids, names, bits, hists, meta={"built": "today"})
+    hit = idx.search(catalog.fingerprint(ART["img3.png"]), k=3)
+    check(hit[0][0] == "set3-25" and hit[0][2] > 0.95, hit)
+    check(idx.search(fps[2], k=2, name="other")[0][0] == "other-2", "by name only")
+    path = os.path.join(work, "index", "i.npz")
+    idx.save(path)
+    back = ci.Index.load(path)
+    check(back.ids == idx.ids and back.meta["built"] == "today" and len(back) == 12, back.meta)
+    check(np.allclose(back.fingerprint("set2-25"), fps[7], atol=2e-3), "fingerprint kept")
+
+    # A file from another version of the index is refused, not misread.
+    np.savez(os.path.join(work, "index", "old.npz"), ids=np.array(["x"]), meta_version="0")
+    try:
+        ci.Index.load(os.path.join(work, "index", "old.npz"))
+        check(False, "an old index is refused")
+    except ValueError:
+        pass
+
+    # Downloading: a good file is kept, a broken one is not.
+    class Resp:
+        def __init__(self, data):
+            self.data = data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return self.data
+    with open(path, "rb") as fh:
+        good = fh.read()
+    dest = os.path.join(work, "index", "dl.npz")
+    ci.download("https://example.invalid/i.npz", dest, opener=lambda req, timeout: Resp(good))
+    check(len(ci.Index.load(dest)) == 12, "downloaded")
+    try:
+        ci.download("https://example.invalid/i.npz", dest + "2", opener=lambda req, timeout: Resp(b"not an index"))
+        check(False, "a broken download raises")
+    except Exception:                                       # noqa: BLE001
+        check(not os.path.exists(dest + "2"), "and is not kept")
+
+    # shortlist with the index: only the pictures shown are downloaded.
+    cards, extras, _ = live.candidates(pika_reading(number="", set=""), "pokemon",
+                                       get=PrintingsGet())
+    fetched = []
+
+    def load(url):
+        fetched.append(url)
+        return ART[url]
+    short = live.shortlist(pika_reading(number="", set=""), cards, extras, ART["img4.png"],
+                           load, k=2, index=idx)
+    check(short[0][0].id == "set4-25" and len(short) == 2, [c.id for c, *_ in short])
+    check(len(fetched) == 2, f"two pictures fetched, not five: {fetched}")
+
+    # A card the index lacks is fetched, compared and learned.
+    small = ci.Index([i for i in ids if i != "set5-25"], [n for i, n in zip(ids, names)
+                     if i != "set5-25"], bits[[n for n, i in enumerate(ids) if i != "set5-25"]],
+                     hists[[n for n, i in enumerate(ids) if i != "set5-25"]])
+    ci.reset()
+    ci._loaded = small
+    fetched.clear()
+    short = live.shortlist(pika_reading(number="", set=""), cards, extras, ART["img5.png"],
+                           load, k=1, index=small)
+    check(short[0][0].id == "set5-25" and "set5-25" in small, [c.id for c, *_ in short])
+    ci.flush()
+    check(os.path.exists(ci.extras_path()), "learned fingerprints kept on disk")
+    os.remove(ci.extras_path())             # the rest of the tests start without them
+    ci.reset()
+
+    # HP and attacks single out one printing and its picture agrees: just that one.
+    read = dict(pika_reading(number="", set=""), hp="80", attacks=["Electro Ball"])
+    fetched.clear()
+    short = live.shortlist(read, cards, extras, ART["img4.png"], load, index=idx)
+    check([c.id for c, *_ in short] == ["set4-25"] and len(fetched) == 1, short)
+
+    # The name finds nothing (misread): the picture finds the card.
+    misread = pika_reading(name="Pikachoo", number="", set="")
+    res = live.lookup(misread, ART["img2.png"], get=PrintingsGet(), load_image=ART.__getitem__,
+                      price_for=fake_price, index=idx)
+    check(res.card is not None and res.card.id == "set2-25" and res.method == "picture search",
+          (res.card, res.method, res.findings))
+    check(any("Found by its picture" in f for f in res.findings) and res.status == "check",
+          res.findings)
+    # Nothing read at all, still found.
+    res = live.lookup(pika_reading(name="", number="", set=""), ART["img2.png"],
+                      get=PrintingsGet(), load_image=ART.__getitem__, price_for=fake_price,
+                      index=idx)
+    check(res.card is not None and res.card.id == "set2-25", (res.card, res.findings))
+
+    # The name is read but the picture is plainly another card's: say so.
+    res = live.lookup(pika_reading(number="", set=""), ART["raichu.png"], get=PrintingsGet(),
+                      load_image=ART.__getitem__, price_for=fake_price, index=idx)
+    check(res.status == "check" and any("looks most like Raichu" in f for f in res.findings),
+          res.findings)
+    # Without an index, nothing changes.
+    res = live.lookup(misread, ART["img2.png"], get=PrintingsGet(), load_image=ART.__getitem__,
+                      price_for=fake_price, index=None)
+    check(res.status == "not found", res.status)
 
 
 class SeqClient:
@@ -662,6 +784,11 @@ def window_checks(work):
 def main():
     work = tempfile.mkdtemp(prefix="cc-live-")
     catalog.set_cache_dir(os.path.join(work, "cache"))
+    from cardcropper import card_index
+    card_index.AUTO_FETCH = False           # never the real index from GitHub in a test
+    orig_settings = live.settings_dir
+    live.settings_dir = lambda: work
+    card_index.reset()
     try:
         detector_checks()
         reading_checks()
@@ -671,12 +798,16 @@ def main():
         uk_checks()
         catalog.set_cache_dir(os.path.join(work, "cache-printings"))
         printings_checks()
+        index_checks(work)
         pick_run_checks()
         detector_card_checks()
         key_checks(work)
         window_checks(work)
     finally:
         catalog.set_cache_dir(None)
+        live.settings_dir = orig_settings
+        card_index.reset()
+        card_index.AUTO_FETCH = True
         shutil.rmtree(work, ignore_errors=True)
     print("live smoke: ok")
     return 0

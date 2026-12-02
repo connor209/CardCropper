@@ -181,6 +181,9 @@ turn that off).
 Every card read is listed here and kept in live-lookups.csv. Pick one for eBay sold
 listings, Card lookup (all its printings), or UK sold prices on the Market page.
 
+The picture index (downloaded by itself, about 3 MB) lets it compare every printing at once,
+and find a card by its picture alone when the name cannot be read.
+
 Keep pictures saves each read; Review… shows the captured card beside the one picked so
 you can mark it right (1) or wrong (2) and see how well it did over a stream.
 

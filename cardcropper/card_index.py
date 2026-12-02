@@ -1,0 +1,305 @@
+"""
+Picture search across the whole card catalogue — CardCropper's own "reverse
+image search". Every catalogue picture is turned once into a fingerprint
+(catalog.fingerprint: perceptual hashes of the card and its art, and the
+art's colours), and those are kept in one small file. A card cut out of a
+stream is fingerprinted the same way and compared with all of them in a
+few milliseconds.
+
+The index is built by tools/build_card_index.py — on GitHub, by the "Build
+card index" workflow — and published as a release file, so the app
+downloads about 4 MB instead of 20,000 pictures. Cards newer than the index
+(a set out since it was built) are fingerprinted when their pictures are
+fetched anyway, and kept beside it (extras.npz).
+
+Two uses (live.py):
+* the printings of a name are ranked from the index, with no need to
+  download every one of their pictures first;
+* when the name was misread — or not read at all — the closest pictures in
+  the whole catalogue are the candidates.
+"""
+
+import atexit
+import os
+import threading
+import time
+import urllib.request
+
+import numpy as np
+
+from . import catalog
+
+INDEX_VERSION = 1
+INDEX_FILE = "card-index-pokemon.npz"
+EXTRAS_FILE = "card-index-extras.npz"
+RELEASE_TAG = "card-index"
+INDEX_URL = ("https://github.com/connor209/CardCropper/releases/download/"
+             f"{RELEASE_TAG}/{INDEX_FILE}")
+#: A fingerprint's parts (catalog.fingerprint): pHash of the card, of the art, art colours.
+HASH_BITS = 63
+HIST = 64
+CHECK_EVERY = 7 * 86400     # look for a newer index this often
+#: Whether current() may download the published index (off in tests).
+AUTO_FETCH = True
+
+
+def folder():
+    from . import live
+    return os.path.join(live.settings_dir(), "card-index")
+
+
+# ---------------------------------------------------------------- packing
+
+
+def pack(fp):
+    """A fingerprint (190 floats) → (16 bytes of hash bits, 64 float16 colours)."""
+    fp = np.asarray(fp, dtype=np.float32)
+    bits = np.packbits(fp[:2 * HASH_BITS].astype(bool))
+    return bits, fp[2 * HASH_BITS:].astype(np.float16)
+
+
+def scores(fp, bits, hists):
+    """
+    catalog.similarity of one fingerprint against many packed ones at once —
+    the same formula, vectorised.
+    """
+    fp = np.asarray(fp, dtype=np.float32)
+    q = fp[:2 * HASH_BITS].astype(bool)
+    allbits = np.unpackbits(bits, axis=1)[:, :2 * HASH_BITS].astype(bool)
+    diff = allbits != q
+    slack, span = catalog.HASH_SLACK, 30.0 - catalog.HASH_SLACK
+
+    def part(d):
+        return np.clip(1.0 - (d.sum(axis=1) - slack) / span, 0.0, 1.0)
+    whole = part(diff[:, :HASH_BITS])
+    art = part(diff[:, HASH_BITS:])
+    hist = np.minimum(hists.astype(np.float32), fp[2 * HASH_BITS:]).sum(axis=1)
+    return 0.30 * whole + 0.50 * art + 0.20 * hist
+
+
+# ---------------------------------------------------------------- the index
+
+
+class Index:
+    """ids, names and packed fingerprints of every catalogue card, searchable by picture."""
+
+    def __init__(self, ids=(), names=(), bits=None, hists=None, meta=None):
+        self.ids = list(ids)
+        self.names = list(names)
+        self.bits = bits if bits is not None else np.zeros((0, 16), np.uint8)
+        self.hists = hists if hists is not None else np.zeros((0, HIST), np.float16)
+        self.meta = dict(meta or {})
+        self._pos = {i: n for n, i in enumerate(self.ids)}
+        self._lock = threading.Lock()
+
+    def __len__(self):
+        return len(self.ids)
+
+    def __contains__(self, card_id):
+        return card_id in self._pos
+
+    @classmethod
+    def load(cls, path):
+        with np.load(path, allow_pickle=False) as z:
+            meta = {k[5:]: str(z[k]) for k in z.files if k.startswith("meta_")}
+            if int(meta.get("version", 0)) != INDEX_VERSION:
+                raise ValueError(f"index version {meta.get('version')} (want {INDEX_VERSION})")
+            return cls([str(i) for i in z["ids"]], [str(n) for n in z["names"]],
+                       z["bits"], z["hists"], meta)
+
+    def save(self, path):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        meta = dict(self.meta, version=str(INDEX_VERSION))
+        tmp = path + ".part.npz"
+        np.savez_compressed(tmp, ids=np.array(self.ids, dtype=str),
+                            names=np.array(self.names, dtype=str), bits=self.bits,
+                            hists=self.hists, **{f"meta_{k}": str(v) for k, v in meta.items()})
+        os.replace(tmp, path)
+
+    def add(self, card_id, name, fp):
+        """Add (or replace) one card's fingerprint."""
+        b, h = pack(fp)
+        with self._lock:
+            n = self._pos.get(card_id)
+            if n is not None:
+                self.bits[n], self.hists[n] = b, h
+                return
+            self._pos[card_id] = len(self.ids)
+            self.ids.append(card_id)
+            self.names.append(name)
+            self.bits = np.vstack([self.bits, b[None]])
+            self.hists = np.vstack([self.hists, h[None]])
+
+    def merge(self, other):
+        for n, i in enumerate(other.ids):
+            if i not in self._pos:
+                self._pos[i] = len(self.ids)
+                self.ids.append(i)
+                self.names.append(other.names[n])
+        keep = [n for n, i in enumerate(other.ids) if self._pos[i] >= len(self.bits)]
+        if keep:
+            self.bits = np.vstack([self.bits, other.bits[keep]])
+            self.hists = np.vstack([self.hists, other.hists[keep]])
+        return self
+
+    def fingerprint(self, card_id):
+        """The stored fingerprint of a card (unpacked), or None."""
+        n = self._pos.get(card_id)
+        if n is None:
+            return None
+        bits = np.unpackbits(self.bits[n])[:2 * HASH_BITS].astype(np.float32)
+        return np.concatenate([bits, self.hists[n].astype(np.float32)])
+
+    def similarity(self, fp, card_ids):
+        """{card id: similarity} for those of `card_ids` in the index."""
+        rows = [(i, self._pos[i]) for i in card_ids if i in self._pos]
+        if not rows or fp is None:
+            return {}
+        idx = np.array([n for _, n in rows])
+        s = scores(fp, self.bits[idx], self.hists[idx])
+        return {i: float(v) for (i, _), v in zip(rows, s)}
+
+    def search(self, fp, k=20, name=None):
+        """The k closest cards to a fingerprint: [(card id, name, similarity)], best first."""
+        if fp is None or not len(self):
+            return []
+        s = scores(fp, self.bits, self.hists)
+        if name:
+            want = name.casefold()
+            s = np.where([n.casefold() == want for n in self.names], s, -1.0)
+        top = np.argsort(-s)[:k]
+        return [(self.ids[n], self.names[n], float(s[n])) for n in top if s[n] >= 0]
+
+
+# ---------------------------------------------------------------- on disk, in the app
+
+_loaded = None
+_loaded_lock = threading.Lock()
+_dirty = 0
+
+
+def index_path():
+    return os.path.join(folder(), INDEX_FILE)
+
+
+def extras_path():
+    return os.path.join(folder(), EXTRAS_FILE)
+
+
+def download(url=INDEX_URL, path=None, opener=None, timeout=120):
+    """Fetch the published index to the app's folder. Returns its path."""
+    path = path or index_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": catalog.USER_AGENT})
+    with (opener or urllib.request.urlopen)(req, timeout=timeout) as resp:
+        data = resp.read()
+    tmp = path + ".part"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    Index.load(tmp)                     # a broken or wrong-version file is not kept
+    os.replace(tmp, path)
+    return path
+
+
+def current(fetch=None):
+    """
+    The index the app searches: the published one plus this machine's
+    extras, loaded once. Downloads the published one the first time (and
+    looks for a newer one weekly) when `fetch`. None when there is none yet.
+    """
+    global _loaded
+    fetch = AUTO_FETCH if fetch is None else fetch
+    with _loaded_lock:
+        if _loaded is not None:
+            return _loaded
+        path = index_path()
+        stale = not os.path.exists(path) or time.time() - os.path.getmtime(path) > CHECK_EVERY
+        if fetch and stale:
+            try:
+                download()
+            except Exception:                               # noqa: BLE001
+                if os.path.exists(path):
+                    os.utime(path)          # keep the old one; try again next week
+        idx = None
+        if os.path.exists(path):
+            try:
+                idx = Index.load(path)
+            except (OSError, ValueError):
+                idx = None
+        try:
+            extra = Index.load(extras_path())
+        except (OSError, ValueError):
+            extra = None
+        if idx is None and extra is None:
+            idx = Index(meta={"source": "this machine"})
+        elif idx is None:
+            idx = extra
+        elif extra is not None:
+            idx.merge(extra)
+        _loaded = idx
+        return idx
+
+
+def reset():
+    """Forget the loaded index (tests; after a download)."""
+    global _loaded, _dirty, _extras_index
+    with _loaded_lock:
+        _loaded = None
+        _extras_index = None
+        _dirty = 0
+
+
+def learn(card, img, save_every=20):
+    """
+    A catalogue picture fetched for a card the index lacks: fingerprint it and
+    keep it, so it need not be fetched again to be compared.
+    """
+    global _dirty
+    idx = current(fetch=False)
+    if idx is None or img is None or card.id in idx:
+        return
+    idx.add(card.id, card.name, catalog.fingerprint(img))
+    extras = _extras()
+    extras.add(card.id, card.name, idx.fingerprint(card.id))
+    _dirty += 1
+    if _dirty >= save_every:
+        flush()
+
+
+_extras_index = None
+
+
+def _extras():
+    global _extras_index
+    if _extras_index is None:
+        try:
+            _extras_index = Index.load(extras_path())
+        except (OSError, ValueError):
+            _extras_index = Index(meta={"source": "this machine"})
+    return _extras_index
+
+
+def flush():
+    """Write this machine's extra fingerprints out (on close, and every so often)."""
+    global _dirty
+    if _extras_index is not None and _dirty:
+        try:
+            _extras_index.save(extras_path())
+            _dirty = 0
+        except OSError:
+            pass
+
+
+atexit.register(flush)
+
+
+def describe(idx=None):
+    """One line for the page: how many cards the picture search covers."""
+    idx = idx if idx is not None else _loaded
+    if idx is None:
+        return ""
+    if not len(idx):
+        return "Picture index: not downloaded yet — cards are matched by name, then picture."
+    built = idx.meta.get("built", "")
+    return (f"Picture index: {len(idx):,} cards" + (f" (built {built})" if built else "")
+            + ".")

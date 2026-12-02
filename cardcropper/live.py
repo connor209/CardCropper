@@ -572,7 +572,8 @@ def meta_score(reading, card, extra):
     return score
 
 
-def shortlist(reading, cards, extras, card_img, load_image, pre=PRE_SIZE, k=SHEET_SIZE):
+def shortlist(reading, cards, extras, card_img, load_image, pre=PRE_SIZE, k=SHEET_SIZE,
+              index=None, fp=None):
     """
     The printings worth showing the model, best first: [(card, image, score,
     picture likeness)].
@@ -587,7 +588,15 @@ def shortlist(reading, cards, extras, card_img, load_image, pre=PRE_SIZE, k=SHEE
     meta = {c.id: meta_score(reading, c, extras.get(c.id, {})) for c in cards}
     ranked = sorted(cards, key=lambda c: -meta[c.id])
     top = meta[ranked[0].id] if ranked else 0
-    fp = catalog.fingerprint(card_img) if card_img is not None else None
+    if fp is None and card_img is not None:
+        fp = catalog.fingerprint(card_img)
+    if fp is not None and index is not None and len(index):
+        if top >= 3:
+            lead = [c for c in ranked if meta[c.id] >= top - 3][:pre]
+            out = _shortlist_indexed(lead, meta, fp, index, load_image, k)
+            if out and max(r[3] for r in out) >= catalog.UNCERTAIN:
+                return out
+        return _shortlist_indexed(cards, meta, fp, index, load_image, k)
 
     def score(group):
         out = []
@@ -604,6 +613,64 @@ def shortlist(reading, cards, extras, card_img, load_image, pre=PRE_SIZE, k=SHEE
         if fp is None or (out and max(r[3] for r in out) >= catalog.UNCERTAIN):
             return out[:k]
     return score(ranked[:MAX_PRINTINGS])[:k]
+
+
+def _shortlist_indexed(cards, meta, fp, index, load_image, k):
+    """
+    shortlist with the picture index: every printing is compared from its
+    stored fingerprint, so only the k shown to the model are downloaded (and
+    any the index does not have yet, which it then learns).
+    """
+    from . import card_index
+    sims = index.similarity(fp, [c.id for c in cards])
+    missing = [c for c in cards if c.id not in sims][:MAX_PRINTINGS]
+    got = {}
+    for card, im in _load_images(missing, load_image):
+        got[card.id] = im
+        sims[card.id] = catalog.similarity(fp, catalog.fingerprint(im)) if im is not None \
+            else 0.0
+        if im is not None:
+            card_index.learn(card, im)
+    best = sorted(cards, key=lambda c: -(meta[c.id] + 4 * sims.get(c.id, 0.0)))[:k]
+    need = [c for c in best if c.id not in got]
+    got.update({c.id: im for c, im in _load_images(need, load_image)})
+    return [(c, got.get(c.id), meta[c.id] + 4 * sims.get(c.id, 0.0), sims.get(c.id, 0.0))
+            for c in best]
+
+
+def pokemon_by_ids(ids, get=None):
+    """The catalogue cards for some pokemontcg.io ids, in that order (one request)."""
+    if not ids:
+        return [], {}
+    headers = {}
+    key = os.environ.get("POKEMONTCG_API_KEY", "").strip()
+    if key:
+        headers["X-Api-Key"] = key
+    q = "(" + " OR ".join(f'id:"{i}"' for i in ids) + ")"
+    url = catalog.POKEMON_API + "?" + urllib.parse.urlencode(
+        {"q": q, "pageSize": len(ids), "select": POKEMON_ALL_FIELDS})
+    rows = (catalog.fetch_json(url, headers, get=get) or {}).get("data") or []
+    by_id, extras = {}, {}
+    for d in rows:
+        c = catalog.normalise_pokemon(d)
+        by_id[c.id] = c
+        extras[c.id] = {
+            "hp": str(d.get("hp") or ""),
+            "attacks": [a.get("name", "") for a in (d.get("attacks") or [])]
+            + [a.get("name", "") for a in (d.get("abilities") or [])],
+            "artist": d.get("artist") or ""}
+    return [by_id[i] for i in ids if i in by_id], extras
+
+
+def picture_index(cat_game):
+    """The picture index for a catalogue, or None (only English Pokémon has one)."""
+    if cat_game != "pokemon":
+        return None
+    try:
+        from . import card_index
+        return card_index.current()
+    except Exception:                                       # noqa: BLE001
+        return None
 
 
 def contact_sheet(images, cols=4, tile=(180, 250)):
@@ -682,7 +749,7 @@ def pick_from_sheet(card_img, images, name, client_):
 
 
 def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_for=None,
-           picker=None, quad=None, detect=True):
+           picker=None, quad=None, detect=True, index="auto"):
     """
     A reading (from `identify`) → a Result: the catalogue card it is, its
     reference prices and what a buyer should check. Never raises for a card
@@ -716,7 +783,21 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
         res.seconds = time.monotonic() - started
         return res
 
-    found, extras, res.error = candidates(reading, cat_game, get=get)
+    if index == "auto":
+        index = picture_index(cat_game)
+    fp = catalog.fingerprint(card_img) if card_img is not None else None
+    found, extras, res.error = candidates(reading, cat_game, get=get) \
+        if reading.get("name") else ([], {}, "")
+    by_picture = False
+    if not found and fp is not None and index is not None and len(index):
+        # The name found nothing (misread, or not legible): search every card by picture.
+        hits = [h for h in index.search(fp, k=SHEET_SIZE) if h[2] >= catalog.UNCERTAIN]
+        if hits:
+            try:
+                found, extras = pokemon_by_ids([h[0] for h in hits], get=get)
+            except Exception as exc:                        # noqa: BLE001
+                res.error = str(exc)
+            by_picture = bool(found)
     total = len(found)
     # The number read off the card outranks everything else: when it was
     # legible, only the printings carrying it are left to choose between.
@@ -724,6 +805,10 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
     if same_number:
         found = same_number
     res.candidates = total
+    if by_picture:
+        res.findings.append(_finding(
+            f"Found by its picture: nothing in the catalogue is called "
+            f"\"{reading.get('name') or '?'}\" — check the name.", "warn"))
     if not found:
         res.findings.append(_finding("Nothing in the catalogue matches what was read.", "warn"))
         res.seconds = time.monotonic() - started
@@ -746,7 +831,7 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
 
     if load_image is None:
         from .variant_tab import fetch_image as load_image
-    short = shortlist(reading, found, extras, card_img, load_image)
+    short = shortlist(reading, found, extras, card_img, load_image, index=index, fp=fp)
     # The likeliest card's price is fetched while the model compares the
     # pictures (TCGdex can take seconds); asked again only if another wins.
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -767,6 +852,7 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
     res.score = sim if card_img is not None and res.image is not None else None
     res.method = ("picked by eye" if picked is not None else
                   "number" if same_number and len(found) == 1 else
+                  "picture search" if by_picture else
                   "reading" if len(short) == 1 else "best guess")
 
     # Sure when the number agrees, or the model was sure which picture it is,
@@ -774,11 +860,23 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
     number_agrees = numbers_agree(reading["number"], best)
     eye_sure = picked is not None and conf == "high"
     lone_match = len(short) == 1 and res.score is not None and res.score >= catalog.SAME_CARD
-    res.status = "ok" if (number_agrees or eye_sure or lone_match) and \
+    res.status = "ok" if (number_agrees or eye_sure or lone_match) and not by_picture and \
         reading.get("confidence") != "low" else "check"
+    # The whole catalogue, by picture: does some other card look far more like it?
+    if fp is not None and index is not None and len(index) and not by_picture:
+        top = index.search(fp, k=1)
+        if top and top[0][2] >= catalog.SAME_CARD and \
+                top[0][1].casefold() != best.name.casefold() and \
+                (res.score or 0) < catalog.UNCERTAIN:
+            res.status = "check"
+            res.findings.insert(0, _finding(
+                f"The picture looks most like {top[0][1]} ({top[0][0]}), not "
+                f"{best.name} — check the name.", "warn"))
     if picked is not None:
+        what = (f"{total} cards found by picture" if by_picture
+                else f"{total} printings named {best.name}")
         res.findings.insert(0, _finding(
-            f"Picked by eye from {len(short)} of {total} printings named {best.name}"
+            f"Picked by eye from {len(short)} of {what}"
             + (f" ({why})" if why else "") + ".", "ok" if eye_sure else "note"))
     elif picker is not None and len(short) > 1:
         res.findings.insert(0, _finding(

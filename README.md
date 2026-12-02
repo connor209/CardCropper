@@ -1117,9 +1117,20 @@ the card reads better. Clicks inside the frame go through to the stream.
   around where Claude says the card is, or the frame as a whole. Untick
   **Find card edges** to turn this off: the card is then read once the whole
   picture holds still, and cut out roughly.
-- **The first look at a name is slower.** Every printing's picture is
-  downloaded once (about 20 seconds for Pikachu) and kept on disk; after that
-  the same name takes a second or two plus the time Claude takes.
+- **Picture search (the card index).** Every English Pokémon card's
+  catalogue picture is fingerprinted once into an index of about 3 MB, which
+  the app downloads by itself the first time the overlay opens (and checks
+  for a newer copy weekly; the "Build card index" workflow rebuilds it
+  monthly). With it, all of a name's printings are compared with the frame
+  without downloading their pictures — only the 16 on the sheet are fetched —
+  and when the name is misread or cannot be read at all, the closest pictures
+  in the whole catalogue are the candidates ("Found by its picture — check
+  the name"). If the picture plainly matches a different card from the one
+  named, it says so. Cards newer than the index are fingerprinted when first
+  seen and kept beside it. The page's top line says how many cards it covers.
+- **Without the index** (offline, say) the first look at a name is slower:
+  every printing's picture is downloaded once (about 20 seconds for Pikachu)
+  and kept on disk.
 - **Prices.** Today's Cardmarket guide and TCGplayer's market price — the
   figures already on hand, so the answer is quick. They are reference
   prices, not UK eBay prices. With **eBay UK sold** ticked (the default), the

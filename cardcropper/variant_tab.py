@@ -41,8 +41,14 @@ def fetch_image(url):
     path = os.path.join(CACHE, hashlib.sha1(url.encode()).hexdigest() + ".img")
     if not os.path.exists(path):
         req = urllib.request.Request(url, headers={"User-Agent": "CardCropper"})
-        with urllib.request.urlopen(req, timeout=30) as resp, open(path, "wb") as fh:
-            fh.write(resp.read())
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = resp.read()
+        # Written whole, then put in place: a download cut off half way must
+        # not be kept as the card's picture for good.
+        tmp = path + ".part"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
     im = Image.open(path)
     im.load()
     return im.convert("RGB")
