@@ -599,6 +599,12 @@ def window_checks(work):
         check(all(r.snapshot and os.path.exists(os.path.join(r.snapshot, "result.json"))
                   for r in got), "every read kept for review")
         first = page.tv.get_children()[0]
+        page.preview.show(first, 400, 300)
+        root.update()
+        check(page.preview.win is not None and len(page.preview._photos) == 2,
+              "hovering a row pops out the captured card and the pick")
+        page.preview.hide()
+        check(page.preview.win is None, "and it goes again")
         check(page.tv.set(first, "uk") == "£11.00 (2)", page.tv.set(first, "uk"))
         check("eBay UK sold: £11.00" in ov.panel.lines.cget("text"), ov.panel.lines.cget("text"))
         with open(os.path.join(work, live.HISTORY_FILE), encoding="utf-8") as fh:

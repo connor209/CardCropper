@@ -1137,7 +1137,8 @@ the card reads better. Clicks inside the frame go through to the stream.
 
 Every card read is listed on the page (newest first) and appended to
 `live-lookups.csv` in the settings folder, with its prices, the UK sold
-price and an eBay sold link.
+price and an eBay sold link. Rest the pointer on a row to pop out the card as
+it was captured beside the catalogue picture picked for it.
 
 **Checking how well it did.** With **Keep pictures** ticked (the default),
 every read is saved to `live-snapshots/<day>/<time>/` in the settings

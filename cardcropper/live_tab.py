@@ -11,14 +11,18 @@ import tkinter as tk
 import webbrowser
 from tkinter import simpledialog, ttk
 
+from PIL import ImageTk
+
 from . import folders, live, ui
 
-COLUMNS = (("time", "Time", 64), ("card", "Card", 180, {"stretch": True}),
+COLUMNS = (("time", "Time", 76), ("card", "Card", 180, {"stretch": True}),
            ("number", "No.", 80), ("set", "Set", 140, {"stretch": True}),
            ("printing", "Read as", 90), ("price", "Reference price", 190, {"stretch": True}),
            ("uk", "eBay UK sold", 90, {"anchor": "e"}),
            ("match", "Match", 56, {"anchor": "e"}), ("status", "Status", 80))
 GAME_LABELS = {"Auto": "auto", "Pokémon": "pokemon", "Yu-Gi-Oh": "yugioh"}
+PREVIEW = 260          # the hover popout's pictures, this tall
+PREVIEW_DELAY = 300    # ms the pointer rests on a row before it opens
 STATUS_WORDS = {"ok": "matched", "check": "check", "not found": "not found",
                 "unsupported": "no catalogue", "no card": "no card", "error": "error"}
 
@@ -95,6 +99,7 @@ class LiveTab(ttk.Frame):
         self.tv.tag_configure("faint", foreground=ui.C["faint"])
         self.tv.bind("<<TreeviewSelect>>", lambda _e: self._selected())
         self.tv.bind("<Double-1>", lambda _e: self.open_ebay())
+        self.preview = HoverPreview(self.tv, self.results.get)
 
         detail = ttk.Frame(self)
         detail.grid(row=3, column=0, sticky="ew", pady=(8, 0))
@@ -275,3 +280,97 @@ class LiveTab(ttk.Frame):
             return
         live.save_api_key(key)
         self.on_show()
+
+
+class HoverPreview:
+    """
+    Rest the pointer on a row: a popout with the card as it was captured
+    beside the catalogue picture picked for it, to see at a glance whether
+    the reader got it right.
+    """
+
+    def __init__(self, tv, result_of):
+        self.tv = tv
+        self.result_of = result_of
+        self.row = None
+        self.job = None
+        self.win = None
+        self._photos = []
+        tv.bind("<Motion>", self._motion, add="+")
+        tv.bind("<Leave>", lambda _e: self.hide(), add="+")
+        tv.bind("<ButtonPress>", lambda _e: self.hide(), add="+")
+        tv.bind("<MouseWheel>", lambda _e: self.hide(), add="+")
+
+    def _motion(self, e):
+        row = self.tv.identify_row(e.y)
+        if row == self.row:
+            if self.win is not None:
+                self._place(e.x_root, e.y_root)
+            return
+        self.hide()
+        self.row = row
+        if row:
+            self.job = self.tv.after(PREVIEW_DELAY, lambda: self.show(row, e.x_root, e.y_root))
+
+    def _pic(self, parent, im, caption):
+        f = tk.Frame(parent, bg=ui.C["surface"])
+        tk.Label(f, text=caption, bg=ui.C["surface"], fg=ui.C["muted"],
+                 font=(ui._family(), 9)).pack(anchor="w")
+        if im is None:
+            tk.Label(f, text="(no picture)", bg=ui.C["surface"], fg=ui.C["faint"],
+                     width=24, height=8).pack()
+        else:
+            im = im.copy()
+            im.thumbnail((PREVIEW * 3 // 4, PREVIEW))
+            ph = ImageTk.PhotoImage(im)
+            self._photos.append(ph)
+            tk.Label(f, image=ph, bg=ui.C["surface"]).pack()
+        return f
+
+    def show(self, row, x, y):
+        self.job = None
+        res = self.result_of(row)
+        if res is None or (res.frame is None and res.image is None):
+            return
+        self.win = w = tk.Toplevel(self.tv)
+        w.overrideredirect(True)
+        try:
+            w.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        w.configure(bg=ui.C["border"])
+        body = tk.Frame(w, bg=ui.C["surface"], padx=8, pady=6)
+        body.pack(padx=1, pady=1)
+        pics = tk.Frame(body, bg=ui.C["surface"])
+        pics.pack()
+        self._pic(pics, res.frame, "Captured").pack(side="left")
+        self._pic(pics, res.image, "Picked").pack(side="left", padx=(8, 0))
+        sub = res.label
+        if res.score is not None:
+            sub += f"  ·  picture match {res.score:.2f}"
+        tk.Label(body, text=sub, bg=ui.C["surface"], fg=ui.C["text"], anchor="w",
+                 font=(ui._family(), 9), wraplength=PREVIEW * 3 // 2 + 8,
+                 justify="left").pack(fill="x", pady=(4, 0))
+        self._place(x, y)
+
+    def _place(self, x, y):
+        w = self.win
+        w.update_idletasks()
+        ww, wh = w.winfo_reqwidth(), w.winfo_reqheight()
+        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
+        nx = x + 18 if x + 18 + ww < sw else x - ww - 18
+        ny = min(max(0, y - wh // 2), sh - wh)
+        w.geometry(f"+{nx}+{ny}")
+
+    def hide(self):
+        if self.job is not None:
+            self.tv.after_cancel(self.job)
+            self.job = None
+        if self.win is not None:
+            try:
+                self.win.destroy()
+            except tk.TclError:
+                pass
+            self.win = None
+        self._photos = []
+        self.row = None

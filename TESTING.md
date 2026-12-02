@@ -90,6 +90,7 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] On a 125%/150% scaled display the captured picture (small one in the panel)
       is what is inside the frame, not offset.
 - [ ] The page lists every card; eBay sold / Card lookup / UK sold prices go to it.
+- [ ] Resting the pointer on a row pops out the captured card beside the pick.
 - [ ] Note how many seconds a first-time card takes, and a repeated one.
 - [ ] The outline follows a card moved about (yellow) and turns green when it is held.
 - [ ] Signed in to Comp Finder: "eBay UK sold: £…" arrives under the prices and in
