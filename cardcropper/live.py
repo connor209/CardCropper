@@ -1335,12 +1335,16 @@ Reply with JSON only, no prose:
  "postage": "<postage as shown, e.g. £2.90; empty if none>",
  "timer": "<the countdown as shown, e.g. 00:03; empty if none>",
  "state": "bidding|sold|unsold|waiting|none",
- "winner": "<the winning buyer's name if shown, else empty>"}
+ "winner": "<the buyer's name shown beside a trophy (the winner, or the leading bidder while bidding), else empty>",
+ "button": "<the text on the panel's main button, e.g. Bid £7.00, Sold out, Auction ended>"}
 
-state: "bidding" while the lot is open (a timer running or bids being taken);
-"sold" once it shows as sold or won, or the timer has reached zero with a bid on
-it; "unsold" if it ended with no bids; "waiting" between lots or before bidding
-opens; "none" if no auction panel is visible (then visible is false)."""
+state: "bidding" while the lot is open (a timer running, a Bid button);
+"sold" once it shows as sold or won — on eBay Live the button says "Sold out" and
+the winner's name is shown beside a trophy; "unsold" if it ended with nobody
+winning — on eBay Live the button says "Auction ended" and there is no winner,
+even though a (starting) price is still shown; "waiting" between lots or before
+bidding opens; "none" if no auction panel is visible (then visible is false).
+A timer at 00:00 alone does not say which: go by the button and the winner."""
 
 SALE_STATES = ("bidding", "sold", "unsold", "waiting", "none")
 
@@ -1400,7 +1404,16 @@ def parse_sale(text):
         "time_left": parse_timer(d.get("timer")),
         "state": state if state in SALE_STATES else "none",
         "winner": str(d.get("winner") or "").strip(),
+        "button": str(d.get("button") or "").strip(),
     }
+    # eBay Live's panel says it in so many words: trust the button over the
+    # model's summary of it. "Sold out" (a winner by a trophy) is sold;
+    # "Auction ended" with nobody winning is unsold, its price only the start.
+    button = out["button"].casefold()
+    if "sold" in button:
+        out["state"] = "sold"
+    elif "ended" in button:
+        out["state"] = "sold" if out["winner"] else "unsold"
     if not out["visible"]:
         out["state"] = "none"
     return out
@@ -1492,10 +1505,14 @@ class SaleTracker:
                 "when": _dt.datetime.now().strftime("%H:%M:%S")}
 
     def _missed(self):
-        """The lot followed ended unseen: what it was last seen at, if it had a price."""
+        """
+        The lot followed ended unseen: what it was last seen at, if it had a
+        price. Sold if someone was seen leading it; otherwise it may only have
+        been the starting price, so it is "ended", not "sold".
+        """
         lot = self.lot
         if lot and not lot["done"] and lot["price"] is not None:
-            return self._finish("sold", "last price seen")
+            return self._finish("sold" if lot["winner"] else "ended", "last price seen")
         return None
 
     def feed(self, r, now=None):
@@ -1538,7 +1555,7 @@ SALE_COLUMNS = ("date", "time", "lot", "title", "outcome", "sold", "postage", "c
 
 
 def sale_line(sale):
-    """'Sold for £7.00 + £2.90 postage (#007)', 'Unsold (#007)', or ''."""
+    """'Sold for £7.00 + £2.90 postage (#007)', 'Unsold (#007)', 'Ended at …', or ''."""
     if not sale:
         return ""
     lot = f" ({sale['lot']})" if sale.get("lot") else ""
@@ -1546,6 +1563,9 @@ def sale_line(sale):
         return f"Unsold{lot}"
     cur = sale.get("currency") or "£"
     post = f" + {money(sale['postage'], cur)} postage" if sale.get("postage") else ""
+    if sale.get("outcome") == "ended":
+        return (f"Ended at {money(sale.get('price'), cur)}{post}{lot} — the end was missed, "
+                "so not known whether it sold")
     seen = " — last price seen" if sale.get("how") == "last price seen" else ""
     return f"Sold for {money(sale.get('price'), cur)}{post}{lot}{seen}"
 

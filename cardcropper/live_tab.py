@@ -268,6 +268,7 @@ class LiveTab(ttk.Frame):
                 r.get("printing", "") if r.get("printing") != "unknown" else "",
                 res.headline if res.status != "error" else res.error[:80], uk_text,
                 live.money(res.sold.get("price"), res.sold.get("currency"))
+                + ("?" if res.sold.get("outcome") == "ended" else "")
                 if res.sold.get("price") is not None else
                 "unsold" if res.sold.get("outcome") == "unsold" else "",
                 f"{res.score:.2f}" if res.score is not None else "",

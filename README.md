@@ -1173,9 +1173,12 @@ it records the price against the card read for it — the newest card read
 while that lot was up. The price shows in the list's **Sold for** column,
 in Review…, and in `live-sales.csv` (**Sales file**) beside the card, its
 reference price and the UK sold price, so you can see how the stream's prices
-compare. If the "sold" moment is missed (the next lot appears first), the
-last price seen is kept and marked "last price seen"; a lot that ends with no
-bids is "unsold". ⏸ pauses both frames; the sale box opens with the overlay
+compare. On eBay Live a sold lot ends with **Sold out** and the winner by a
+trophy; one nobody bid on ends with **Auction ended** and no winner (its price
+is only the starting price), and is recorded as "unsold". If the end is
+missed (the next lot appears first), the last price seen is kept: "sold …
+last price seen" if someone was leading, otherwise "ended at £…?", as it may
+not have sold. ⏸ pauses both frames; the sale box opens with the overlay
 if it was open last time. Each read is one short request, like reading a
 card.
 
