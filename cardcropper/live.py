@@ -194,13 +194,16 @@ graded slab).{game_hint}
 Reply with JSON only, no prose:
 {{"card_visible": true|false,
   "game": "pokemon|yugioh|mtg|onepiece|lorcana|sports|other",
-  "language": "en|ja|other",
-  "name": "<card name as printed, e.g. Charizard ex>",
+  "language": "en|ja|ko|zh|de|fr|it|es|pt|nl|pl|other — the language the card is printed in",
+  "name": "<card name as printed, e.g. Charizard ex, Glurak-ex, リザードンex>",
+  "name_en": "<the card's English name: translate a foreign one, e.g. Glurak-ex → Charizard ex, ピカチュウ → Pikachu; same as name for an English card>",
+  "set_code": "<the set code printed beside the number on Japanese, Korean or Chinese cards (e.g. SV2a, s8b, SM12a), or on the bottom left of modern cards (e.g. SVI, PAL); empty if none>",
   "number": "<collector number exactly as printed, e.g. 199/165, SWSH050, LOB-EN005; empty if you cannot read it>",
   "set": "<set name if printed or certain from the set symbol, else empty>",
   "printing": "<normal|holo|reverse holo|1st edition|shadowless|cosmos|full art|secret|unknown>",
   "hp": "<HP as printed, digits only; empty if not a Pokémon or unreadable>",
-  "attacks": ["<attack / ability names you can read>"],
+  "attacks": ["<attack / ability names you can read, as printed>"],
+  "attacks_en": ["<the same attacks' English names if you know them, else empty>"],
   "illustrator": "<Illus. name if legible, else empty>",
   "style": "<what the card looks like: e.g. vintage yellow border, standard holo, full art, alternate art, special illustration rare, gold, rainbow, trainer gallery>",
   "graded": null | {{"company": "PSA|BGS|CGC|ACE|other", "grade": "<as on label>", "cert": "<cert number if legible, else empty>"}},
@@ -234,7 +237,7 @@ def parse_reading(text):
     out = {
         "card_visible": bool(d.get("card_visible", True)),
         "game": str(d.get("game") or "other").lower().strip(),
-        "language": str(d.get("language") or "en").lower().strip(),
+        "language": language_code(d.get("language")),
         "name": str(d.get("name") or "").strip(),
         "number": str(d.get("number") or "").strip(),
         "set": str(d.get("set") or "").strip(),
@@ -246,6 +249,10 @@ def parse_reading(text):
         "hp": re.sub(r"\D", "", str(d.get("hp") or "")),
         "attacks": [str(a).strip() for a in (d.get("attacks") or [])
                     if isinstance(a, (str, int)) and str(a).strip()][:6],
+        "attacks_en": [str(a).strip() for a in (d.get("attacks_en") or [])
+                       if isinstance(a, (str, int)) and str(a).strip()][:6],
+        "name_en": str(d.get("name_en") or "").strip(),
+        "set_code": str(d.get("set_code") or "").strip(),
         "illustrator": str(d.get("illustrator") or "").strip(),
         "style": str(d.get("style") or "").lower().strip(),
     }
@@ -296,13 +303,59 @@ PRINT_QUERY = {"reverse holo": "Reverse Holo", "1st edition": "1st Edition",
                "shadowless": "Shadowless", "cosmos": "Cosmos Holo"}
 
 
+#: Languages, by the code the reader gives: the word sellers put in a title.
+LANGUAGES = {"en": "English", "ja": "Japanese", "ko": "Korean", "zh": "Chinese",
+             "de": "German", "fr": "French", "it": "Italian", "es": "Spanish",
+             "pt": "Portuguese", "nl": "Dutch", "pl": "Polish", "ru": "Russian",
+             "th": "Thai", "id": "Indonesian"}
+#: Printed from the Japanese sets — their own numbering, not the English one.
+ASIAN = {"ja", "ko", "zh", "th", "id"}
+_LANG_WORDS = {v.lower(): k for k, v in LANGUAGES.items()} | {
+    "jp": "ja", "jpn": "ja", "kr": "ko", "cn": "zh", "chinese (traditional)": "zh",
+    "zh-tw": "zh", "zh-cn": "zh", "zh-hant": "zh", "zh-hans": "zh", "ger": "de",
+    "deutsch": "de", "français": "fr", "francais": "fr", "italiano": "it",
+    "español": "es", "espanol": "es", "português": "pt"}
+
+
+def language_code(text):
+    """'en', 'ja', 'de'… from what the reader said; 'other' when it is none of those."""
+    t = str(text or "en").lower().strip()
+    if t in LANGUAGES:
+        return t
+    return _LANG_WORDS.get(t, "other")
+
+
+def foreign(reading):
+    """The card's language word when it is not English ('German'), else ''."""
+    lang = reading.get("language", "en")
+    return "" if lang == "en" else LANGUAGES.get(lang, "Foreign")
+
+
+def english_reading(reading):
+    """
+    The reading as the English catalogue needs it: the English name and
+    attack names (the reader translates them) in place of the printed ones.
+    Asian prints keep their own numbering, which the English sets do not
+    share, so their number is left out.
+    """
+    r = dict(reading)
+    if r.get("name_en"):
+        r["name"] = r["name_en"]
+    if r.get("attacks_en"):
+        r["attacks"] = r["attacks_en"]
+    if r.get("language") in ASIAN:
+        r["number"] = ""
+        r["set"] = ""
+    return r
+
+
 def catalogue_game(reading, game="auto"):
     """The catalogue to ask, or '' when no catalogue covers the card."""
     g = reading.get("game", "")
     if game in ("pokemon", "yugioh"):
         g = game
     if g == "pokemon":
-        return "pokemon-jp" if reading.get("language") == "ja" else "pokemon"
+        return "pokemon-jp" if reading.get("language") in ASIAN else "pokemon"
     if g == "yugioh":
         return "yugioh"
     return ""
@@ -397,7 +450,9 @@ class Result:
             num = self.card.number
             if self.card.game == "pokemon" and self.card.set_total and num.isdigit():
                 num = f"{num}/{self.card.set_total}"
-            return f"{self.card.name} {num} · {self.card.set_name}".strip()
+            lang = foreign(r)
+            return f"{self.card.name} {num} · {self.card.set_name}".strip() \
+                + (f" · {lang}" if lang else "")
         return " ".join(p for p in (r.get("name"), r.get("number"), r.get("set")) if p) \
             or "—"
 
@@ -506,6 +561,32 @@ def pokemon_printings(name, get=None):
             cards.sort(key=lambda c: c.release_date, reverse=True)
             return cards, extras
     return [], {}
+
+
+def asian_candidates(reading, get=None):
+    """
+    A Japanese, Korean or Chinese card in the Japanese catalogue (TCGdex),
+    found from its English name, set code and number: ([CatalogCard], {}, error).
+    """
+    name = reading.get("name_en") or reading.get("name", "")
+    if not name:
+        return [], {}, ""
+    code, number = reading.get("set_code", ""), reading.get("number", "")
+    tries = []
+    for q in (f"{name} {code} {number} Japanese", f"{name} {number} Japanese",
+              f"{name} {code} Japanese"):
+        q = re.sub(r"\s+", " ", q).strip()
+        if q not in tries:
+            tries.append(q)
+    error = ""
+    for q in tries:
+        try:
+            found = catalog.search(q, game="pokemon-jp", limit=30, get=get)
+            if found:
+                return list(found), {}, ""
+        except Exception as exc:                            # noqa: BLE001
+            error = str(exc)
+    return [], {}, error
 
 
 def candidates(reading, cat_game, get=None):
@@ -761,7 +842,9 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
         return Result(now, "no card", reading, frame=frame)
     card_img, res_found_by = card_picture(frame, reading, quad, detect)
     res = Result(now, "not found", reading, frame=card_img, found_by=res_found_by)
-    title_guess = " ".join(p for p in (reading["name"], reading["number"], reading["set"]) if p)
+    lang_word = foreign(reading)
+    title_guess = " ".join(p for p in (reading.get("name_en") or reading["name"],
+                                       reading["number"], reading["set"], lang_word) if p)
     res.ebay_url = catalog.ebay_sold_url(title_guess)
     res.title = title_guess
     graded = reading.get("graded")
@@ -783,11 +866,24 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
         res.seconds = time.monotonic() - started
         return res
 
+    fp = catalog.fingerprint(card_img) if card_img is not None else None
+    found, extras = [], {}
+    if cat_game == "pokemon-jp":
+        # Japanese, Korean, Chinese: their own sets and numbering. The Japanese
+        # catalogue first; failing that, the English card with the same artwork.
+        found, extras, res.error = asian_candidates(reading, get=get)
+        if not found:
+            cat_game = "pokemon"
+            res.findings.append(_finding(
+                f"{lang_word} print: matched to the English card with the same artwork, "
+                f"so the prices are the English card's — check {lang_word} sales.", "warn"))
+    # From here the catalogue is searched in English: the reader's English name
+    # and attack names stand in for the printed ones.
+    reading = english_reading(reading)
     if index == "auto":
         index = picture_index(cat_game)
-    fp = catalog.fingerprint(card_img) if card_img is not None else None
-    found, extras, res.error = candidates(reading, cat_game, get=get) \
-        if reading.get("name") else ([], {}, "")
+    if not found and reading.get("name"):
+        found, extras, res.error = candidates(reading, cat_game, get=get)
     by_picture = False
     if not found and fp is not None and index is not None and len(index):
         # The name found nothing (misread, or not legible): search every card by picture.
@@ -808,7 +904,8 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
     if by_picture:
         res.findings.append(_finding(
             f"Found by its picture: nothing in the catalogue is called "
-            f"\"{reading.get('name') or '?'}\" — check the name.", "warn"))
+            f"\"{reading.get('name') or res.reading.get('name') or '?'}\" — check the name.",
+            "warn"))
     if not found:
         res.findings.append(_finding("Nothing in the catalogue matches what was read.", "warn"))
         res.seconds = time.monotonic() - started
@@ -924,7 +1021,17 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
                 f"Read as {reading['printing']}, but the catalogue lists only "
                 f"{', '.join(best.printings)} — ask, or check the set.", "warn"))
     res.title = catalog.title_for(best, printing_label)
+    if lang_word and lang_word.lower() not in res.title.lower():
+        res.title += f" {lang_word}"
     res.ebay_url = catalog.ebay_sold_url(res.title)
+    if lang_word and getattr(best, "language", "en") == "en":
+        if reading.get("language") in ASIAN:
+            res.status = "check"            # an English card's prices for an Asian print
+        else:
+            res.findings.append(_finding(
+                f"{lang_word} print: the catalogue card and its prices are the English "
+                f"one's. A {lang_word} copy usually sells for less — the eBay links search "
+                f"{lang_word} copies.", "note"))
     res.seconds = time.monotonic() - started
     return res
 
@@ -936,7 +1043,7 @@ def run(frame, game="auto", client_=None, **kw):
         c = client_ or client()
         reading = identify(frame, game=game, client_=c)
         kw.setdefault("picker", lambda img, images: pick_from_sheet(
-            img, images, reading.get("name", ""), c))
+            img, images, reading.get("name_en") or reading.get("name", ""), c))
         res = lookup(reading, frame, game=game, **kw)
     except Exception as exc:                                # noqa: BLE001
         res = Result(_dt.datetime.now().strftime("%H:%M:%S"), "error", frame=frame,
@@ -1185,8 +1292,13 @@ def uk_price(res, post=None, cookie=None):
     try:
         ev = pricing.batch_comps([{"id": "live", "title": title}], cookie=cookie,
                                  timeout=UK_TIMEOUT, post=post).get("live") or {}
+        put_back = ()
+        if foreign(res.reading or {}):
+            # A German card's sales are what Comp Finder calls foreign-language ones.
+            from .market import language_reasons
+            put_back = language_reasons(ev.get("sold"))
         p = pricing.price_card("live", title, ev.get("sold"), game, "NM",
-                               status=ev.get("status", "ok"))
+                               status=ev.get("status", "ok"), put_back=put_back)
     except pricing.CompFinderError as exc:
         msg = str(exc)
         res.uk = {"error": "sign in to Comp Finder on the Market page" if "login" in msg

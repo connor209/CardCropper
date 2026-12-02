@@ -1145,6 +1145,17 @@ the card reads better. Clicks inside the frame go through to the stream.
   catalogue says was never made, a match it is not sure of (the number not
   read, or the picture only a partial match), and a graded slab — whose cert
   should be checked on the grader's site; the price shown is the raw card's.
+- **Foreign cards.** The reader says which language a card is printed in
+  and gives its English name and attack names ("Glurak-ex" → Charizard ex).
+  German, French, Italian, Spanish and the other European prints share the
+  English sets' numbering, so they are found in the English catalogue; the
+  card shows "· German" and its prices are the English card's (a foreign
+  copy usually sells for less), while the eBay links and the eBay UK sold
+  price search that language's copies — counting the sales Comp Finder
+  would otherwise leave out as foreign. Japanese, Korean and Chinese prints
+  are looked for in the Japanese catalogue by set code (SV2a…) and number;
+  when that does not answer, the English card with the same artwork is shown
+  and marked to check, its prices being the English card's.
 - **What it cannot see.** Condition, foil on a flat picture, or a fake. It
   says so under every answer.
 

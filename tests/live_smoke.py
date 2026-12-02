@@ -80,6 +80,17 @@ def reading_checks():
           "set codes")
     check(live.catalogue_game({"game": "mtg"}) == "", "no catalogue for Magic")
     check(live.catalogue_game({"game": "pokemon", "language": "ja"}) == "pokemon-jp", "jp")
+    check(live.catalogue_game({"game": "pokemon", "language": "ko"}) == "pokemon-jp", "ko")
+    check(live.catalogue_game({"game": "pokemon", "language": "de"}) == "pokemon", "de")
+    check([live.language_code(x) for x in ("de", "German", "JP", "zh-TW", "klingon", None)]
+          == ["de", "de", "ja", "zh", "other", "en"], "language codes")
+    r = live.parse_reading('{"name": "Glurak-ex", "name_en": "Charizard ex", "language": '
+                           '"de", "attacks": ["Brandsturm"], "attacks_en": ["Burning Dark"], '
+                           '"number": "6/165", "set_code": "MEW"}')
+    eng = live.english_reading(r)
+    check(eng["name"] == "Charizard ex" and eng["attacks"] == ["Burning Dark"]
+          and eng["number"] == "6/165", eng)
+    check(live.english_reading(dict(r, language="ja"))["number"] == "", "Asian numbering dropped")
     check(live.catalogue_game({"game": "other"}, "yugioh") == "yugioh", "the game set wins")
 
 
@@ -241,6 +252,27 @@ def printings_checks():
 
     sheet = live.contact_sheet([ART[f"img{i}.png"] for i in range(1, 6)] + [None])
     check(sheet.size == (4 * 188 + 8, 2 * 258 + 8), sheet.size)
+
+
+def foreign_checks():
+    pika = synthetic(1)
+    # A German print: searched by its English name, priced as the English card, said so.
+    de = pika_reading(name="Pikachu", language="de", name_en="Pikachu")
+    res = live.lookup(dict(de, name="Pika-Deutsch"), pika, get=FakeGet(),
+                      load_image=lambda url: pika, price_for=fake_price, index=None)
+    check(res.card is not None and res.card.id == "base1-58", (res.status, res.findings))
+    check(res.title.endswith("German") and "German" in res.ebay_url, res.title)
+    check(res.label.endswith("· German"), res.label)
+    check(any("German print" in f for f in res.findings), res.findings)
+    # Japanese, with the Japanese catalogue not answering: the English card, to be checked.
+    ja = pika_reading(name="ピカチュウ", name_en="Pikachu", language="ja", number="025/165",
+                      set_code="SV2a")
+    res = live.lookup(ja, pika, get=FakeGet(), load_image=lambda url: pika,
+                      price_for=fake_price, index=None)
+    check(res.card is not None and res.status == "check", (res.card, res.status, res.findings))
+    check(any("Japanese print: matched to the English card" in f for f in res.findings),
+          res.findings)
+    check(res.title.endswith("Japanese"), res.title)
 
 
 def index_checks(work):
@@ -793,6 +825,7 @@ def main():
         detector_checks()
         reading_checks()
         lookup_checks()
+        foreign_checks()
         run_checks(work)
         snapshot_checks(work)
         uk_checks()

@@ -97,6 +97,8 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] The page's top line says "Picture index: 20,… cards" once the overlay has opened.
 - [ ] A Pikachu (or any name with many printings) answers in a few seconds the first time.
 - [ ] Cover the name with a finger: the card is still found ("Found by its picture").
+- [ ] A German/French card: found, labelled "· German", eBay link searches German copies.
+- [ ] A Japanese card: found in the Japanese catalogue, or the same-art English card marked check.
 - [ ] Signed in to Comp Finder: "eBay UK sold: £…" arrives under the prices and in
       the list's eBay UK sold column. Signed out: it says to sign in, nothing else breaks.
 - [ ] Leave it on a stream for ~10 minutes, then Review…: every read is there with
