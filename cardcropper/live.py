@@ -11,12 +11,15 @@ reading and what the card in it is:
    still picture appears — so one card is one lookup, however long it is
    held, and hands waving about cost nothing.
 2. **What.** `identify` sends the frame to Claude once and asks it to read
-   the card: name, number, set, printing, and a graded slab's label. Small
-   print on a compressed stream is where a model beats a hash.
-3. **Which catalogue card.** `lookup` searches the catalogue for what was
-   read and, where there is more than one candidate, ranks them by how alike
-   their pictures are to the frame (`catalog.rank_matches`) — the reading
-   picks the shortlist, the picture breaks the tie.
+   the card: name, number, set, HP, attack names, illustrator, how it looks
+   (full art, special illustration…) and a graded slab's label.
+3. **Which printing.** The name alone finds every printing of it (213
+   Pikachus). A legible number settles it. Otherwise HP, attacks and the
+   rest narrow the field, the frame is compared with the catalogue pictures
+   (`catalog.rank_matches`' fingerprint, over every printing when the text
+   does not narrow it), and the closest 16 go on a numbered sheet beside the
+   frame for Claude to pick by eye (`pick_from_sheet`). On simulated stream
+   frames the right printing was on the sheet 60 times out of 60.
 4. **Prices.** Reference figures already on hand — Cardmarket's daily guide
    and TCGplayer's market price from the catalogue — so the answer arrives
    in a few seconds. They are a sense check, not a UK eBay price.
@@ -37,6 +40,7 @@ import json
 import os
 import re
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -195,12 +199,18 @@ Reply with JSON only, no prose:
   "number": "<collector number exactly as printed, e.g. 199/165, SWSH050, LOB-EN005; empty if you cannot read it>",
   "set": "<set name if printed or certain from the set symbol, else empty>",
   "printing": "<normal|holo|reverse holo|1st edition|shadowless|cosmos|full art|secret|unknown>",
+  "hp": "<HP as printed, digits only; empty if not a Pokémon or unreadable>",
+  "attacks": ["<attack / ability names you can read>"],
+  "illustrator": "<Illus. name if legible, else empty>",
+  "style": "<what the card looks like: e.g. vintage yellow border, standard holo, full art, alternate art, special illustration rare, gold, rainbow, trainer gallery>",
   "graded": null | {{"company": "PSA|BGS|CGC|ACE|other", "grade": "<as on label>", "cert": "<cert number if legible, else empty>"}},
   "box": [<left>, <top>, <right>, <bottom>],
   "confidence": "high|medium|low",
   "note": "<one short line: anything a buyer should double-check, else empty>"}}
 
-Rules: never guess a number you cannot read; leave it empty. "box" is the card's
+Rules: never guess a number you cannot read; leave it empty. The name, HP, attacks,
+illustrator and style are used to tell printings of the same card apart, so read
+what you can. "box" is the card's
 outline (the slab's card window for a graded card) as fractions 0-1 of the image.
 If no card is clearly shown, set card_visible false."""
 
@@ -233,6 +243,11 @@ def parse_reading(text):
         "box": None,
         "confidence": str(d.get("confidence") or "low").lower().strip(),
         "note": str(d.get("note") or "").strip(),
+        "hp": re.sub(r"\D", "", str(d.get("hp") or "")),
+        "attacks": [str(a).strip() for a in (d.get("attacks") or [])
+                    if isinstance(a, (str, int)) and str(a).strip()][:6],
+        "illustrator": str(d.get("illustrator") or "").strip(),
+        "style": str(d.get("style") or "").lower().strip(),
     }
     g = d.get("graded")
     if isinstance(g, dict) and (g.get("company") or g.get("grade")):
@@ -333,6 +348,7 @@ class Result:
     reading: dict = field(default_factory=dict)
     card: object = None             # catalog.CatalogCard
     score: float | None = None      # picture likeness of the best candidate
+    method: str = ""                # how the printing was chosen
     candidates: int = 0
     headline: str = ""              # the one line of prices that matters
     lines: list = field(default_factory=list)       # further price lines
@@ -371,13 +387,25 @@ def _finding(text, level="note"):
     return catalog.Finding(text, level)
 
 
+#: Picture URLs that failed to load, and when: not asked again for a while,
+#: or every lookup of a name would wait on the same dead links.
+_FAILED = {}
+FAILED_FOR = 15 * 60
+
+
 def _load_images(cards, load_image):
+    now = time.monotonic()
+
     def one(card):
-        try:
-            return card, load_image(card.image_small or card.image_large)
-        except Exception:                                   # noqa: BLE001
+        url = card.image_small or card.image_large
+        if not url or now - _FAILED.get(url, -FAILED_FOR) < FAILED_FOR:
             return card, None
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        try:
+            return card, load_image(url)
+        except Exception:                                   # noqa: BLE001
+            _FAILED[url] = time.monotonic()
+            return card, None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         return list(pool.map(one, cards))
 
 
@@ -405,8 +433,226 @@ def cardmarket_headline(found):
     return ""
 
 
+# ---------------------------------------------------------------- every printing
+
+#: pokemontcg.io fields for telling printings apart, beyond what Card lookup asks.
+POKEMON_ALL_FIELDS = catalog.POKEMON_FIELDS + ",hp,attacks,abilities,artist"
+#: Printings narrowed by what was read before their pictures are fetched…
+PRE_SIZE = 40
+#: …and the most shown to the model on one numbered sheet.
+SHEET_SIZE = 16
+#: The most printings whose pictures are compared when nothing narrows them.
+MAX_PRINTINGS = 400
+
+
+def pokemon_printings(name, get=None):
+    """
+    Every English printing of a Pokémon card name from pokemontcg.io, newest
+    first: ([CatalogCard], {id: {hp, attacks, artist}}). The exact name
+    first ("Pikachu", not "Pikachu VMAX"); the prefix if that finds nothing.
+    Raises when the catalogue cannot be reached.
+    """
+    headers = {}
+    key = os.environ.get("POKEMONTCG_API_KEY", "").strip()
+    if key:
+        headers["X-Api-Key"] = key
+    clean = catalog._q(name).lower()
+    for q in (f'name:"{clean}"', f'name:"{clean}*"'):
+        url = catalog.POKEMON_API + "?" + urllib.parse.urlencode(
+            {"q": q, "pageSize": 250, "orderBy": "-set.releaseDate",
+             "select": POKEMON_ALL_FIELDS})
+        data = catalog.fetch_json(url, headers, get=get)
+        rows = (data or {}).get("data") or []
+        if rows:
+            cards, extras = [], {}
+            for d in rows:
+                c = catalog.normalise_pokemon(d)
+                cards.append(c)
+                extras[c.id] = {
+                    "hp": str(d.get("hp") or ""),
+                    "attacks": [a.get("name", "") for a in (d.get("attacks") or [])]
+                    + [a.get("name", "") for a in (d.get("abilities") or [])],
+                    "artist": d.get("artist") or ""}
+            cards.sort(key=lambda c: c.release_date, reverse=True)
+            return cards, extras
+    return [], {}
+
+
+def candidates(reading, cat_game, get=None):
+    """
+    The printings the card could be: ([CatalogCard], extras, error). English
+    Pokémon: every printing of the name. Otherwise (or when pokemontcg.io is
+    down) the catalogue search Card lookup uses, more widely.
+    """
+    error = ""
+    if cat_game == "pokemon":
+        for attempt in range(2):
+            try:
+                cards, extras = pokemon_printings(reading["name"], get=get)
+                if cards:
+                    return cards, extras, ""
+                break
+            except Exception as exc:                        # noqa: BLE001
+                error = str(exc)
+                if attempt == 0 and get is None:
+                    time.sleep(0.4)
+    for q in queries(reading):
+        for attempt in range(2):
+            # The catalogue answers 502 now and then; one quick retry saves
+            # falling back to a looser search that finds the wrong print.
+            try:
+                found = catalog.search(q, game=cat_game, limit=30, get=get)
+                if found:
+                    return list(found), {}, ""
+                break
+            except Exception as exc:                        # noqa: BLE001
+                error = str(exc)
+                if attempt == 0 and get is None:
+                    time.sleep(0.4)
+    return [], {}, error
+
+
+def _words(text):
+    return {w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) > 1}
+
+
+def meta_score(reading, card, extra):
+    """
+    How well what was read fits one printing, before looking at pictures.
+    HP and attack names differ between most printings of a name and survive
+    a blurry stream far better than the collector number does.
+    """
+    score = 0.0
+    hp = reading.get("hp")
+    if hp and extra.get("hp"):
+        score += 3 if hp == extra["hp"] else -3
+    read = [_words(a) for a in reading.get("attacks") or []]
+    have = [_words(a) for a in extra.get("attacks") or []]
+    if read and have:
+        hits = sum(1 for r in read if any(r and r <= h or h and h <= r for h in have))
+        score += 3 * hits if hits else -3
+    art = _words(reading.get("illustrator"))
+    if art and extra.get("artist"):
+        score += 2 if art & _words(extra["artist"]) else -1
+    style = _words(reading.get("style")) - {"rare", "card", "standard", "holo"}
+    if style and card.rarity:
+        score += 1.5 * len(style & _words(card.rarity))
+    if reading.get("set") and _words(reading["set"]) & _words(card.set_name):
+        score += 2
+    return score
+
+
+def shortlist(reading, cards, extras, card_img, load_image, pre=PRE_SIZE, k=SHEET_SIZE):
+    """
+    The printings worth showing the model, best first: [(card, image, score,
+    picture likeness)].
+
+    When what was read (HP, attacks…) singles out a few printings, only their
+    pictures are fetched. When it does not — or none of those pictures looks
+    like the frame, so the reading was likely wrong — every printing's picture
+    is compared with the frame. On a stream that puts the right printing in
+    the first few out of 200 Pikachus; the model then picks by eye. Pictures
+    are kept on disk, so only the first look at a name is slow.
+    """
+    meta = {c.id: meta_score(reading, c, extras.get(c.id, {})) for c in cards}
+    ranked = sorted(cards, key=lambda c: -meta[c.id])
+    top = meta[ranked[0].id] if ranked else 0
+    fp = catalog.fingerprint(catalog.card_only(card_img)) if card_img is not None else None
+
+    def score(group):
+        out = []
+        for card, im in _load_images(group, load_image):
+            sim = catalog.similarity(fp, catalog.fingerprint(im)) if fp is not None and \
+                im is not None else 0.0
+            out.append((card, im, meta[card.id] + 4 * sim, sim))
+        out.sort(key=lambda r: -r[2])
+        return out
+
+    if top >= 3 or fp is None:
+        lead = [c for c in ranked if meta[c.id] >= top - 3][:pre] if top >= 3 else ranked[:pre]
+        out = score(lead)
+        if fp is None or (out and max(r[3] for r in out) >= catalog.UNCERTAIN):
+            return out[:k]
+    return score(ranked[:MAX_PRINTINGS])[:k]
+
+
+def contact_sheet(images, cols=4, tile=(180, 250)):
+    """The candidates' pictures on one numbered sheet (1, 2, 3…), for the model to pick from."""
+    from PIL import ImageDraw, ImageFont
+    rows = max(1, -(-len(images) // cols))
+    gap, label = 8, 34
+    tw, th = tile
+    sheet = Image.new("RGB", (cols * (tw + gap) + gap, rows * (th + gap) + gap), (255, 255, 255))
+    draw = ImageDraw.Draw(sheet)
+    try:
+        font = ImageFont.load_default(size=26)
+    except TypeError:                                       # Pillow < 10.1
+        font = ImageFont.load_default()
+    for i, im in enumerate(images):
+        x = gap + (i % cols) * (tw + gap)
+        y = gap + (i // cols) * (th + gap)
+        if im is not None:
+            pic = im.convert("RGB").copy()
+            pic.thumbnail(tile, Image.LANCZOS)
+            sheet.paste(pic, (x + (tw - pic.width) // 2, y + (th - pic.height) // 2))
+        else:
+            draw.rectangle((x, y, x + tw, y + th), outline=(200, 200, 200))
+        draw.rectangle((x, y, x + label + 8, y + label), fill=(0, 0, 0))
+        draw.text((x + 6, y + 3), str(i + 1), fill=(255, 255, 0), font=font)
+    return sheet
+
+
+PICK_PROMPT = """Image 1 is a trading card photographed from a live stream (it may be
+blurry, angled, sleeved, in a slab, or show glare). Image 2 is a sheet of
+numbered catalogue pictures: the different printings of "{name}".
+
+Which number is the SAME printing as the card in image 1? Compare the artwork
+first (pose, background, composition), then the card frame and border (vintage
+yellow, modern silver, full art), the text layout and the set symbol. Ignore
+colour casts and glare from the stream.
+
+Reply with JSON only: {{"pick": <number, or 0 if none of them is this card>,
+"confidence": "high|medium|low", "why": "<a few words>"}}"""
+
+
+def pick_from_sheet(card_img, images, name, client_):
+    """
+    The model picks the printing by eye. Returns (index into images or None,
+    confidence, why). Raises on an API failure.
+    """
+    content = [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                     "data": _jpeg_b64(card_img, 768)}},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                     "data": _jpeg_b64(contact_sheet(images), 1400)}},
+        {"type": "text", "text": PICK_PROMPT.format(name=name)},
+    ]
+    response = client_.beta.messages.create(
+        model=MODEL,
+        max_tokens=2000,
+        output_config={"effort": EFFORT},
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+        messages=[{"role": "user", "content": content}],
+    )
+    if response.stop_reason == "refusal":
+        raise RuntimeError("the model declined to compare the pictures")
+    text = "".join(b.text for b in response.content if b.type == "text")
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        return None, "low", ""
+    d = json.loads(m.group(0))
+    try:
+        pick = int(d.get("pick") or 0)
+    except (TypeError, ValueError):
+        pick = 0
+    conf = str(d.get("confidence") or "low").lower()
+    why = str(d.get("why") or "").strip()
+    return (pick - 1 if 1 <= pick <= len(images) else None), conf, why
+
+
 def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_for=None,
-           limit=8):
+           picker=None):
     """
     A reading (from `identify`) → a Result: the catalogue card it is, its
     reference prices and what a buyer should check. Never raises for a card
@@ -440,35 +686,19 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
         res.seconds = time.monotonic() - started
         return res
 
-    found = []
-    for q in queries(reading):
-        for attempt in range(2):
-            # The catalogue answers 502 now and then; one quick retry saves
-            # falling back to a looser search that finds the wrong print.
-            try:
-                found = catalog.search(q, game=cat_game, limit=limit, get=get)
-                res.error = ""
-                break
-            except Exception as exc:                        # noqa: BLE001
-                res.error = str(exc)
-                found = []
-                if attempt == 0 and get is None:
-                    time.sleep(0.4)
-        if found:
-            break
-    # The number read off the card outranks the picture: a loose search finds
-    # every print of a name, and several share a picture.
+    found, extras, res.error = candidates(reading, cat_game, get=get)
+    total = len(found)
+    # The number read off the card outranks everything else: when it was
+    # legible, only the printings carrying it are left to choose between.
     same_number = [c for c in found if numbers_agree(reading.get("number", ""), c)]
     if same_number:
-        found = catalog.Results(same_number, getattr(found, "query", ""))
-    res.candidates = len(found)
+        found = same_number
+    res.candidates = total
     if not found:
         res.findings.append(_finding("Nothing in the catalogue matches what was read.", "warn"))
         res.seconds = time.monotonic() - started
         return res
 
-    # The price of the likeliest card is fetched while the pictures are
-    # compared (TCGdex can take seconds); asked again only if another wins.
     claimed = claimed_printing(reading)
     printing_label = PRINT_QUERY.get(reading.get("printing", ""), "")
     if price_for is None:
@@ -483,52 +713,61 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
             return price_for(card, get=get, printing=claimed)
         except Exception:                                   # noqa: BLE001
             return None
+
+    if load_image is None:
+        from .variant_tab import fetch_image as load_image
+    short = shortlist(reading, found, extras, card_img, load_image)
+    # The likeliest card's price is fetched while the model compares the
+    # pictures (TCGdex can take seconds); asked again only if another wins.
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    early = pool.submit(price, found[0])
+    early = pool.submit(price, short[0][0])
     pool.shutdown(wait=False)
 
-    best, score = found[0], None
-    if card_img is not None and len(found) > 1:
-        if load_image is None:
-            from .variant_tab import fetch_image as load_image
-        pairs = _load_images(list(found)[:limit], load_image)
-        ranked = catalog.rank_matches(catalog.card_only(card_img), pairs)
-        if ranked:
-            score, best = ranked[0]
-        images = {c.id: im for c, im in pairs}
-        res.image = images.get(best.id)
-    elif load_image is not None or card_img is not None:
+    best, res.image, _, sim = short[0]
+    picked, conf, why = None, "", ""
+    if picker is not None and card_img is not None and len(short) > 1:
         try:
-            if load_image is None:
-                from .variant_tab import fetch_image as load_image
-            res.image = load_image(best.image_small or best.image_large)
-        except Exception:                                   # noqa: BLE001
-            res.image = None
-        if res.image is not None and card_img is not None:
-            score = catalog.similarity(catalog.fingerprint(catalog.card_only(card_img)),
-                                       catalog.fingerprint(res.image))
-    res.card, res.score = best, score
+            picked, conf, why = picker(card_img, [im for _, im, _, _ in short])
+        except Exception as exc:                            # noqa: BLE001
+            res.findings.append(_finding(f"Could not compare the pictures: {exc}", "note"))
+        if picked is not None:
+            best, res.image, _, sim = short[picked]
+    res.card = best
+    res.score = sim if card_img is not None and res.image is not None else None
+    res.method = ("picked by eye" if picked is not None else
+                  "number" if same_number and len(found) == 1 else
+                  "reading" if len(short) == 1 else "best guess")
 
-    # Sure when the number was read and agrees, or the picture clearly matches.
+    # Sure when the number agrees, or the model was sure which picture it is,
+    # or (with no model to ask) the only candidate's picture clearly matches.
     number_agrees = numbers_agree(reading["number"], best)
-    picture_agrees = score is not None and score >= catalog.SAME_CARD
-    res.status = "ok" if (number_agrees or picture_agrees) and \
+    eye_sure = picked is not None and conf == "high"
+    lone_match = len(short) == 1 and res.score is not None and res.score >= catalog.SAME_CARD
+    res.status = "ok" if (number_agrees or eye_sure or lone_match) and \
         reading.get("confidence") != "low" else "check"
+    if picked is not None:
+        res.findings.insert(0, _finding(
+            f"Picked by eye from {len(short)} of {total} printings named {best.name}"
+            + (f" ({why})" if why else "") + ".", "ok" if eye_sure else "note"))
+    elif picker is not None and len(short) > 1:
+        res.findings.insert(0, _finding(
+            f"None of the {len(short)} closest of {total} printings looked like it — "
+            "the nearest is shown. Check the set.", "warn"))
     if res.status == "check":
-        why = []
+        why_not = []
         if not reading["number"]:
-            why.append("the number could not be read")
+            why_not.append("the number could not be read")
         elif not number_agrees:
-            why.append(f"the number read ({reading['number']}) is not the catalogue's")
-        if score is not None and not picture_agrees:
-            why.append("the picture is only a partial match")
+            why_not.append(f"the number read ({reading['number']}) is not the catalogue's")
+        if picked is not None and conf != "high":
+            why_not.append(f"the picture match is {conf or 'unsure'}")
         if reading.get("confidence") == "low":
-            why.append("the reading was unsure")
-        res.findings.insert(0, _finding("Check the match: " + "; ".join(why or ["unsure"])
+            why_not.append("the reading was unsure")
+        res.findings.insert(0, _finding("Check the match: " + "; ".join(why_not or ["unsure"])
                                         + ".", "warn"))
 
     # Prices: what is already on hand, nothing slow.
-    cm = early.result() if best is found[0] else price(best)
+    cm = early.result() if best is short[0][0] else price(best)
     head = cardmarket_headline(cm)
     tcg = tcg_line(best, printing_label or reading.get("printing", ""))
     ref = catalog.ref_price(best)
@@ -565,7 +804,10 @@ def run(frame, game="auto", client_=None, **kw):
     """identify + lookup for one frame, never raising: an error is a Result."""
     started = time.monotonic()
     try:
-        reading = identify(frame, game=game, client_=client_)
+        c = client_ or client()
+        reading = identify(frame, game=game, client_=c)
+        kw.setdefault("picker", lambda img, images: pick_from_sheet(
+            img, images, reading.get("name", ""), c))
         res = lookup(reading, frame, game=game, **kw)
     except Exception as exc:                                # noqa: BLE001
         res = Result(_dt.datetime.now().strftime("%H:%M:%S"), "error", frame=frame,

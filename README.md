@@ -1097,13 +1097,19 @@ the card reads better. Clicks inside the frame go through to the stream.
   for about half a second and is *different* from the last picture read. A
   card shown for ten seconds is one lookup; hands moving cost nothing. ⟳
   reads the picture now; ⏸ pauses.
-- **How it reads.** The frame is sent once to Claude (`live.MODEL`, at low
-  effort), which reads the name, collector number, set, printing, and a
-  graded slab's company, grade and cert. That answer is searched in the
-  catalogue, the candidates are narrowed to the number read, and any tie is
-  broken by comparing pictures (`catalog.rank_matches`). It needs an Anthropic
-  API key: **API key…** on the page, or `ANTHROPIC_API_KEY`. Each card read
-  is one short request.
+- **How it reads.** The frame is sent to Claude (`live.MODEL`, at low effort),
+  which reads the name, collector number, set, HP, attack names, illustrator,
+  the card's style (full art, special illustration…) and a graded slab's
+  company, grade and cert. The name finds **every printing** of the card in
+  the catalogue (there are over 200 Pikachus). A legible number settles which;
+  otherwise HP and attacks narrow them, the frame's picture is compared with
+  every remaining printing's, and the closest 16 are put on a numbered sheet
+  beside the frame for Claude to **pick by eye** — artwork, border, layout.
+  That is a second short request, made only when there is a choice. It needs
+  an Anthropic API key: **API key…** on the page, or `ANTHROPIC_API_KEY`.
+- **The first look at a name is slower.** Every printing's picture is
+  downloaded once (about 20 seconds for Pikachu) and kept on disk; after that
+  the same name takes a second or two plus the time Claude takes.
 - **Prices.** Today's Cardmarket guide and TCGplayer's market price — the
   figures already on hand, so the answer is quick. They are **reference
   prices, not UK eBay prices**; pick the card in the list and **UK sold
