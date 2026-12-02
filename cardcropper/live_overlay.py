@@ -36,7 +36,9 @@ FRAME_BUSY = "#d97706"
 FRAME_OK = "#1a7f37"
 BORDER = 4               # px of frame drawn inside the window edge
 BAR_H = 28
-INTERVAL_MS = 350        # how often the screen is looked at
+INTERVAL_MS = 250        # how often the screen is looked at
+OUTLINE = "#22c55e"      # the card's outline, once it is held still
+OUTLINE_MOVING = "#facc15"
 MIN_GAP = 1.5            # seconds between two lookups, at least
 PANEL_W = 320
 IS_WIN = sys.platform.startswith("win")
@@ -154,6 +156,9 @@ class ResultPanel:
             extra.append(f"{res.seconds:.1f}s · {res.when}"
                          + (f" · picture match {res.score:.2f}" if res.score is not None
                             else ""))
+            uk = live.uk_line(res.uk)
+            if uk:
+                extra.insert(0, uk)
             self.lines.configure(text="\n".join(extra))
         for c in self.findings.winfo_children():
             c.destroy()
@@ -167,6 +172,11 @@ class ResultPanel:
         self.more.configure(state="normal" if self.on_more and res.status not in
                             ("error", "no card") else "disabled")
         self.win.deiconify()
+
+    def update_uk(self, res):
+        """The eBay UK sold price arrived for the card shown: show it again."""
+        if res is self.result:
+            self.show(res)
 
     def open_ebay(self):
         if self.result is not None and self.result.ebay_url:
@@ -195,14 +205,25 @@ class LiveOverlay:
     """
 
     def __init__(self, master, game=lambda: "auto", on_result=None, on_close=None,
-                 on_more=None, geometry=None, runner=None, grabber=None):
+                 on_more=None, geometry=None, runner=None, grabber=None,
+                 snapshots=lambda: True, uk=lambda: False, on_update=None, uk_price=None):
         self.master = master
         self.game = game
         self.on_result = on_result
         self.on_close = on_close
         self.runner = runner or live.run
+        self.snapshots = snapshots      # () -> keep pictures of each lookup for review
+        self.uk = uk                    # () -> also fetch eBay UK sold prices
+        self.on_update = on_update      # (res) once its UK price is in
+        self.uk_price = uk_price or live.uk_price
+        self.uk_cache = {}              # search title -> uk dict, this session
+        self.uk_queue = queue.Queue()
+        self.uk_thread = None
         self.grabber = grabber
         self.detector = live.StillDetector()
+        from . import live_detect
+        self.tracker = live_detect.CardTracker() if live_detect.available() else None
+        self.quad = None
         self.events = queue.Queue()
         self.worker = None
         self.paused = False
@@ -376,33 +397,71 @@ class LiveOverlay:
         if self.closed:
             return
         try:
-            if not self.paused and not self._busy():
+            if not self.paused:
                 img = self.grab()
                 if img is not None:
-                    self.state = self.detector.feed(img)
-                    if self.state == "new" and time.monotonic() - self.last_call >= MIN_GAP:
-                        self._start(img)
-                    elif self.state == "new":
-                        self.detector.reset()        # too soon: read it on a later tick
-                    else:
-                        self._status({"moving": "Live lookup · moving…",
-                                      "waiting": "Live lookup · holding still…",
-                                      "blank": "Live lookup · nothing in view",
-                                      "same": f"Live lookup · watching ({self.count} read)"}
-                                     .get(self.state, "Live lookup"))
+                    self._watch(img)
         except Exception as exc:                            # noqa: BLE001
             self._status(f"Capture failed: {exc}"[:60], FRAME_BUSY)
         self._tick_job = self.win.after(INTERVAL_MS, self._tick)
 
-    def _start(self, img):
+    def _watch(self, img):
+        """
+        Follow the card (its outline, drawn on the frame) and read it once it
+        has held still. Where no card outline can be found, fall back to the
+        whole picture holding still.
+        """
+        now = time.monotonic()
+        frame_state = self.detector.feed(img, now)
+        card_state, quad = self.tracker.feed(img, now) if self.tracker else ("none", None)
+        self.quad = quad
+        self._draw_quad(quad, card_state)
+        if self._busy():
+            return
+        state = card_state if quad is not None else frame_state
+        self.state = state
+        if state == "new" and now - self.last_call >= MIN_GAP:
+            self._start(img, quad)
+        elif state == "new":
+            # Too soon after the last read: forget it, read it on a later tick.
+            (self.tracker if quad is not None else self.detector).reset()
+        else:
+            self._status({"moving": "Live lookup · moving…",
+                          "waiting": "Live lookup · holding still…",
+                          "blank": "Live lookup · nothing in view",
+                          "same": f"Live lookup · watching ({self.count} read)"}
+                         .get(state, "Live lookup"))
+
+    def _draw_quad(self, quad, state):
+        """The card's outline on the frame: yellow while it moves, green once still."""
+        c = self.canvas
+        c.delete("quad")
+        if quad is None:
+            return
+        s = self.scale or 1.0
+        pts = []
+        for x, y in quad.points:
+            pts += [x / s + BORDER, y / s + BORDER]
+        c.create_polygon(*pts, outline=OUTLINE if state in ("waiting", "same", "new")
+                         else OUTLINE_MOVING, fill="", width=3, tags="quad")
+
+    def _start(self, img, quad=None):
         self.last_call = time.monotonic()
         self.count += 1
         self._status("Live lookup · reading the card…", FRAME_BUSY)
         game = self.game()
 
         def work():
-            res = self.runner(img, game=game)
-            self.events.put(res)
+            res = self.runner(img, game=game, quad=quad)
+            if self.snapshots():
+                live.save_snapshot(res, img)
+            want_uk = self.uk() and res.status in ("ok", "check", "not found") and res.title
+            if want_uk:
+                cached = self.uk_cache.get(live.uk_title(res))
+                res.uk = dict(cached) if cached else {"pending": True}
+            self.events.put(("result", res))
+            if want_uk and not cached:
+                self._queue_uk(res)
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
 
@@ -411,7 +470,12 @@ class LiveOverlay:
             return
         try:
             while True:
-                res = self.events.get_nowait()
+                kind, res = self.events.get_nowait()
+                if kind == "uk":
+                    self.panel.update_uk(res)
+                    if self.on_update:
+                        self.on_update(res)
+                    continue
                 self.panel.show(res)
                 self._status(f"Live lookup · {res.label[:40]}" if res.status not in
                              ("error", "no card") else "Live lookup · watching",
@@ -421,6 +485,36 @@ class LiveOverlay:
         except queue.Empty:
             pass
         self._poll_job = self.win.after(100, self._poll)
+
+    def _queue_uk(self, res):
+        """
+        UK sold prices come one card at a time on their own thread (Comp Finder
+        shares SoldComps' rate limit and can take a minute), so a slow one never
+        holds up reading the next card.
+        """
+        self.uk_queue.put(res)
+        if self.uk_thread is None or not self.uk_thread.is_alive():
+            self.uk_thread = threading.Thread(target=self._uk_work, daemon=True)
+            self.uk_thread.start()
+
+    def _uk_work(self):
+        while not self.closed:
+            try:
+                res = self.uk_queue.get(timeout=1)
+            except queue.Empty:
+                return
+            key = live.uk_title(res)
+            if key in self.uk_cache:
+                res.uk = dict(self.uk_cache[key])
+            else:
+                self.uk_price(res)
+                if not res.uk.get("error"):
+                    self.uk_cache[key] = dict(res.uk)
+            try:
+                live.write_result(res)
+            except OSError:
+                pass
+            self.events.put(("uk", res))
 
     def look_now(self):
         """Read whatever is in the frame now, still or not."""
@@ -434,7 +528,11 @@ class LiveOverlay:
         if img is not None:
             self.detector.prev = live.thumb(img)
             self.detector.last_read = live.thumb(img)
-            self._start(img)
+            quad = None
+            if self.tracker is not None:
+                from . import live_detect
+                quad = live_detect.best_card(img)
+            self._start(img, quad)
 
     def toggle_pause(self):
         self.paused = not self.paused

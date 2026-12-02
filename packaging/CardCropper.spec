@@ -28,7 +28,8 @@ a = Analysis(
     # because it happens inside a try/except at runtime.
     # The build stamp CI writes before building, which the updater imports
     # inside a try — a local build without one simply never offers updates.
-    hiddenimports=["PIL._tkinter_finder", "cardcropper._version"],
+    hiddenimports=["PIL._tkinter_finder", "cardcropper._version", "cardcropper.live_detect",
+                   "cardcropper.live_review", "cv2"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

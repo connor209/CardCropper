@@ -91,6 +91,12 @@ and reload the Chrome extension (`chrome://extensions` → reload).
       is what is inside the frame, not offset.
 - [ ] The page lists every card; eBay sold / Card lookup / UK sold prices go to it.
 - [ ] Note how many seconds a first-time card takes, and a repeated one.
+- [ ] The outline follows a card moved about (yellow) and turns green when it is held.
+- [ ] Signed in to Comp Finder: "eBay UK sold: £…" arrives under the prices and in
+      the list's eBay UK sold column. Signed out: it says to sign in, nothing else breaks.
+- [ ] Leave it on a stream for ~10 minutes, then Review…: every read is there with
+      the captured card beside the pick; 1/2 mark and move on; the score line adds up.
+- [ ] Send me the day's live-snapshots folder (with your marks) to tune it.
 
 ## 7. Market
 - [ ] Search sold for 5 cards you know well; do the suggested prices agree

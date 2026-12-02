@@ -1107,13 +1107,26 @@ the card reads better. Clicks inside the frame go through to the stream.
   beside the frame for Claude to **pick by eye** — artwork, border, layout.
   That is a second short request, made only when there is a choice. It needs
   an Anthropic API key: **API key…** on the page, or `ANTHROPIC_API_KEY`.
+- **Following the card.** Where OpenCV is installed (it is in the .exe), the
+  frame looks for the card's outline about four times a second and draws it:
+  yellow while the card moves, green once it holds still. The card is cut out
+  along that outline and squared up before it is compared with the
+  catalogue's pictures — a flattened card picks the right printing far more
+  often than a rough crop. A slab's card is found inside the slab. On a busy
+  background (a playmat full of art) no outline may be found; it then cuts
+  around where Claude says the card is, or the frame as a whole.
 - **The first look at a name is slower.** Every printing's picture is
   downloaded once (about 20 seconds for Pikachu) and kept on disk; after that
   the same name takes a second or two plus the time Claude takes.
 - **Prices.** Today's Cardmarket guide and TCGplayer's market price — the
-  figures already on hand, so the answer is quick. They are **reference
-  prices, not UK eBay prices**; pick the card in the list and **UK sold
-  prices** to search eBay UK sales on the Market page.
+  figures already on hand, so the answer is quick. They are reference
+  prices, not UK eBay prices. With **eBay UK sold** ticked (the default), the
+  card's recent eBay UK sales are then looked up through Comp Finder — the
+  Market page's sign-in and its house rules (wrong printings, lots and
+  graded copies left out) — and added a little later: "eBay UK sold: £12.50
+  (8 sales, £9.99–£15.00)". A slab is searched with its grade. Each card is
+  searched once per session; without a Comp Finder sign-in it says so and
+  the rest works as before.
 - **What it flags.** A card that exists in more than one printing ("Comes as
   Normal, Reverse Holo — ask"), a printing read off the card that the
   catalogue says was never made, a match it is not sure of (the number not
@@ -1123,8 +1136,22 @@ the card reads better. Clicks inside the frame go through to the stream.
   says so under every answer.
 
 Every card read is listed on the page (newest first) and appended to
-`live-lookups.csv` in the settings folder, with its prices and an eBay sold
-link. Pokémon and Yu-Gi-Oh are looked up in the catalogue; other games are
+`live-lookups.csv` in the settings folder, with its prices, the UK sold
+price and an eBay sold link.
+
+**Checking how well it did.** With **Keep pictures** ticked (the default),
+every read is saved to `live-snapshots/<day>/<time>/` in the settings
+folder: the whole frame, the card as it was cut out and compared, the
+catalogue picture chosen, the numbered sheet of printings it chose from, and
+`result.json`. Leave the overlay running over a stream for ten minutes, then
+**Review…**: each read shows the captured card beside the pick, with the
+whole frame below. Press **1** (right) or **2** (wrong) and it moves to the
+next; **0** clears a mark, **S** opens the candidate sheet (if the right card
+is on the sheet it was a picking mistake; if not, the search missed it). The
+top line keeps score — "18 of 20 checked · 16 right (88%)" — and the filter
+shows only the unchecked, the wrong, or the ones it flagged itself. Marks are
+saved in each `result.json`, so a day's folder can be sent over as it is to
+tune the reader. Pokémon and Yu-Gi-Oh are looked up in the catalogue; other games are
 read and get an eBay sold link only.
 
 The frame's middle is see-through on Windows only (elsewhere it is dimmed and

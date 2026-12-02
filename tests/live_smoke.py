@@ -278,6 +278,121 @@ def pick_run_checks():
     check(idx is None, "a pick off the sheet is no pick")
 
 
+def card_on_mat(card, size=(960, 640), centre=(480, 320), height=420, angle=12, finger=False,
+                mat=(46, 92, 70), slab=False):
+    """A card pasted tilted onto a plain mat; returns (frame, the card's true corners)."""
+    import numpy as np
+    from cardcropper import live_detect as ld
+    cv2 = ld.cv2
+    W, H = size
+    if slab:                            # a clear slab: grey case, label on top, card inside
+        case = Image.new("RGB", (330, 550), (200, 205, 210))
+        case.paste(Image.new("RGB", (300, 70), (230, 40, 40)), (15, 15))
+        case.paste(card.resize((280, 391)), (25, 120))
+        card = case
+    ch = height
+    cw = ch * card.width / card.height
+    a = np.deg2rad(angle)
+    rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    base = np.array([[-cw / 2, -ch / 2], [cw / 2, -ch / 2], [cw / 2, ch / 2], [-cw / 2, ch / 2]])
+    pts = (base @ rot.T + centre).astype(np.float32)
+    src = np.float32([[0, 0], [card.width, 0], [card.width, card.height], [0, card.height]])
+    m = cv2.getPerspectiveTransform(src, pts)
+    warped = cv2.warpPerspective(np.asarray(card.convert("RGB")), m, (W, H))
+    inside = cv2.warpPerspective(np.full((card.height, card.width), 255, np.uint8), m, (W, H))
+    out = np.full((H, W, 3), mat, np.uint8)
+    out[inside > 0] = warped[inside > 0]
+    im = Image.fromarray(out)
+    if finger:
+        from PIL import ImageDraw
+        x, y = pts[2]
+        ImageDraw.Draw(im).ellipse((x - 35, y - 55, x + 35, y + 55), fill=(214, 170, 140))
+    return im, pts
+
+
+def quad_iou(a, b, size):
+    import numpy as np
+    from cardcropper import live_detect as ld
+    ma = np.zeros(size[::-1], np.uint8)
+    mb = ma.copy()
+    ld.cv2.fillPoly(ma, [a.astype(np.int32)], 1)
+    ld.cv2.fillPoly(mb, [b.astype(np.int32)], 1)
+    return (ma & mb).sum() / max(1, (ma | mb).sum())
+
+
+def framed_card(seed):
+    """A card-like picture: a yellow border round artwork, as catalogue renders are."""
+    art = synthetic(seed, size=(210, 150))
+    card = Image.new("RGB", (245, 342), (236, 205, 60))
+    card.paste(art, (18, 40))
+    card.paste(Image.new("RGB", (209, 110), (245, 240, 225)), (18, 205))
+    return card
+
+
+def detector_card_checks():
+    from cardcropper import live_detect as ld
+    if not ld.available():
+        print("live smoke: OpenCV missing, detector not checked")
+        return
+    card = framed_card(3)
+    for kw in ({}, {"angle": -18, "finger": True}, {"angle": 4, "height": 300,
+                                                       "centre": (300, 330)}):
+        frame, truth = card_on_mat(card, **kw)
+        q = ld.best_card(frame)
+        check(q is not None, f"no card found {kw}")
+        iou = quad_iou(q.points, truth, frame.size)
+        check(iou > 0.85, f"outline off: IoU {iou:.2f} {kw}")
+        flat = ld.rectify(frame, q)
+        check(flat.size == ld.CARD_SIZE, flat.size)
+        fp = catalog.fingerprint(flat)
+        check(catalog.similarity(fp, catalog.fingerprint(card)) >
+              catalog.similarity(fp, catalog.fingerprint(framed_card(4))),
+              "the flattened card looks more like itself than another card")
+
+    # A slab: the card inside it is what gets flattened.
+    frame, _ = card_on_mat(card, slab=True, height=520, angle=6)
+    q = ld.best_card(frame)
+    check(q is not None and q.inner is not None, "slab with its card")
+    flat = ld.rectify(frame, q)
+    check(catalog.similarity(catalog.fingerprint(flat), catalog.fingerprint(card)) > 0.6,
+          "the slab's card, not the slab, is flattened")
+
+    check(ld.best_card(Image.new("RGB", (640, 480), (40, 90, 60))) is None, "empty mat")
+
+    # Found again near where the model said the card is.
+    frame, truth = card_on_mat(card)
+    x0, y0 = truth.min(axis=0)
+    x1, y1 = truth.max(axis=0)
+    w, h = frame.size
+    near = ld.card_near(frame, (x0 / w, y0 / h, x1 / w, y1 / h))
+    check(near is not None and quad_iou(near.points, truth, frame.size) > 0.85, "near box")
+
+    # The tracker: moving, waiting, then read once; a new card read again.
+    t = ld.CardTracker()
+    f1, _ = card_on_mat(card)
+    f1b, _ = card_on_mat(card, centre=(560, 330))
+    f2, _ = card_on_mat(framed_card(9))
+    states = [t.feed(f, now)[0] for f, now in ((f1, 0.0), (f1, 0.3), (f1, 0.9), (f1, 1.5),
+                                               (f1b, 1.8), (f1b, 2.1), (f1b, 2.7),
+                                               (f2, 3.0), (f2, 3.3), (f2, 3.9))]
+    check(states == ["moving", "waiting", "new", "same", "moving", "waiting", "same",
+                     "moving", "waiting", "new"], states)
+    empty = Image.new("RGB", (960, 640), (46, 92, 70))
+    for i in range(ld.CardTracker.LOST_AFTER):
+        state, q = t.feed(empty, 5.0 + i)
+    check(state == "none" and q is None, "outline dropped once the card is gone")
+
+    # The lookup flattens the card from the overlay's outline.
+    frame, truth = card_on_mat(card)
+    img, how = live.card_picture(frame, {"box": None}, ld.best_card(frame))
+    check(how == "outline" and img.size == ld.CARD_SIZE, how)
+    img, how = live.card_picture(frame, {"box": (0.25, 0.1, 0.75, 0.9)})
+    check(how == "near the reading", how)
+    img, how = live.card_picture(Image.new("RGB", (400, 300), (40, 90, 60)),
+                                 {"box": (0.25, 0.1, 0.75, 0.9)})
+    check(how == "loose crop", how)
+
+
 class FakeClient:
     """Stands in for anthropic.Anthropic: records the request, answers with JSON."""
 
@@ -322,6 +437,81 @@ def run_checks(work):
         rows = fh.read().splitlines()
     check(len(rows) == 2 and rows[0].startswith("date,time,status") and "Pikachu" in rows[1],
           rows)
+
+
+def snapshot_checks(work):
+    root = os.path.join(work, "snaps")
+    pika = synthetic(1)
+    frame = Image.new("RGB", (900, 600), (30, 60, 40))
+    frame.paste(pika.resize((300, 420)), (300, 90))
+    res = live.lookup(pika_reading(), frame, get=FakeGet(), load_image=lambda url: pika,
+                      price_for=fake_price)
+    folder = live.save_snapshot(res, frame, root)
+    check(folder and res.snapshot == folder, folder)
+    for name in ("frame.jpg", "card.jpg", "match.jpg", "result.json"):
+        check(os.path.exists(os.path.join(folder, name)), f"{name} kept")
+    check(live.save_snapshot(live.Result("x", "no card"), frame, root) == "", "no card: none")
+    days = live.snapshot_days(root)
+    check(len(days) == 1, days)
+    rows = live.load_snapshots(days[0], root)
+    check(len(rows) == 1 and rows[0]["name"] == "Pikachu" and rows[0]["verdict"] == "",
+          rows)
+    check(rows[0]["dir"] == folder and rows[0]["card_id"] == "base1-58", rows[0]["dir"])
+    check(live.review_summary(rows) == "1 read · none checked yet", live.review_summary(rows))
+    live.set_verdict(folder, "wrong")
+    res.uk = {"n": 3, "price": 12.5, "low": 10.0, "high": 15.0}
+    live.write_result(res)                       # the UK price arriving keeps the verdict
+    rows = live.load_snapshots(days[0], root)
+    check(rows[0]["verdict"] == "wrong" and rows[0]["uk"]["price"] == 12.5, rows[0])
+    check(live.review_summary(rows) == "1 of 1 checked · 0 right (0%)", "summary")
+    try:
+        live.set_verdict(folder, "maybe")
+        check(False, "a verdict that is not one is refused")
+    except ValueError:
+        pass
+    return root
+
+
+def sold(title, price, date="2026-11-20", why=None):
+    return {"title": title, "price": price, "postage": 0, "date": date,
+            "excluded_reason": why}
+
+
+def uk_checks():
+    pika = synthetic(1)
+    res = live.lookup(pika_reading(), pika, get=FakeGet(), load_image=lambda url: pika,
+                      price_for=fake_price)
+    seen = []
+
+    def post(url, body):
+        seen.append(body)
+        t = body["cards"][0]["title"]
+        return {"ok": True, "results": [{"id": "live", "status": "ok", "sold": [
+            sold(t, 9.99), sold(t, 12.0), sold(t, 15.0),
+            sold(t + " PSA 9", 80.0, why="graded")]}]}
+
+    uk = live.uk_price(res, post=post)
+    check(seen[0]["cards"][0]["title"] == "Pikachu 58/102 Base Set", seen)
+    check(uk["n"] == 3 and uk["low"] == 9.99 and uk["high"] == 15.0 and uk["price"], uk)
+    check(live.uk_line(uk).startswith("eBay UK sold: £") and "3 sales" in live.uk_line(uk),
+          live.uk_line(uk))
+    check(res.uk is uk, "kept on the result")
+
+    def refused(url, body):
+        return {"ok": False, "error": "rate limited"}
+    check(live.uk_price(res, post=refused) == {"error": "rate limited"}, res.uk)
+    check(live.uk_line(res.uk) == "eBay UK sold: rate limited", live.uk_line(res.uk))
+
+    def empty(url, body):
+        return {"ok": True, "results": [{"id": "live", "sold": []}]}
+    check(live.uk_line(live.uk_price(res, post=empty)) ==
+          "eBay UK sold: no matching sales found", res.uk)
+    check(live.uk_line({}) == "" and live.uk_line({"pending": True}).endswith("looking…"), "")
+
+    slab = live.lookup(pika_reading(graded={"company": "PSA", "grade": "10"}), pika,
+                       get=FakeGet(), load_image=lambda url: pika, price_for=fake_price)
+    check(live.uk_title(slab).endswith("PSA 10"), live.uk_title(slab))
+    check(live.uk_price(live.Result("x", "error"), post=post) == {}, "nothing for an error")
 
 
 def key_checks(work):
@@ -369,7 +559,7 @@ def window_checks(work):
 
         calls = []
 
-        def runner(img, game="auto"):
+        def runner(img, game="auto", quad=None):
             calls.append(game)
             pika = synthetic(1)
             return live.lookup(pika_reading(), img, get=FakeGet(),
@@ -379,9 +569,18 @@ def window_checks(work):
                                                "market": lambda t: None})
         page.game_var.set("Pokémon")
         got = []
+        uk_asked = []
+
+        def uk_price(res):
+            uk_asked.append(live.uk_title(res))
+            res.uk = {"n": 2, "price": 11.0, "low": 10.0, "high": 12.0}
+            return res.uk
+
+        updated = []
         ov = LiveOverlay(root, game=page.game, on_result=lambda r: (got.append(r), page.add(r)),
                          on_close=page._closed, geometry="320x440+40+40",
-                         runner=runner, grabber=grabber)
+                         runner=runner, grabber=grabber, uk=lambda: True, uk_price=uk_price,
+                         on_update=lambda r: (updated.append(r), page.uk_arrived(r)))
         import cardcropper.live_overlay as lo
         lo.MIN_GAP = 0.0
         ov.detector.HOLD = 0.0
@@ -391,6 +590,34 @@ def window_checks(work):
             root.after(20)
             deadline -= 1
         check(len(got) == 2, f"two different cards held still → two lookups, got {len(got)}")
+        while not all(r.uk.get("price") for r in got) and deadline:
+            root.update()
+            root.after(20)
+            deadline -= 1
+        check(len(uk_asked) == 1, f"the same card's UK price is asked for once: {uk_asked}")
+        check(updated and all(r.uk.get("price") == 11.0 for r in got), "UK price on both")
+        check(all(r.snapshot and os.path.exists(os.path.join(r.snapshot, "result.json"))
+                  for r in got), "every read kept for review")
+        first = page.tv.get_children()[0]
+        check(page.tv.set(first, "uk") == "£11.00 (2)", page.tv.set(first, "uk"))
+        check("eBay UK sold: £11.00" in ov.panel.lines.cget("text"), ov.panel.lines.cget("text"))
+        with open(os.path.join(work, live.HISTORY_FILE), encoding="utf-8") as fh:
+            hist = fh.read().splitlines()
+        check(len(hist) == 3 and "£11.00" in hist[1], (len(hist), hist[-1][:60]))
+        from cardcropper.live_review import ReviewWindow
+        rv = ReviewWindow(root)
+        root.update()
+        check(len(rv.tv.get_children()) == 2, "both reads to review")
+        check(rv.current() is not None and rv.card_pic.cget("image"), "pictures shown")
+        rv.mark("right")
+        check(rv.tv.selection()[0] == rv.tv.get_children()[1], "moved on to the next")
+        rv.mark("wrong")
+        check(rv.summary.cget("text") == "2 of 2 checked · 1 right (50%)",
+              rv.summary.cget("text"))
+        rv.filter_var.set("wrong")
+        rv.refill()
+        check(len(rv.tv.get_children()) == 1, "only the wrong one")
+        rv.win.destroy()
         check(calls == ["pokemon", "pokemon"], calls)
         check(len(page.tv.get_children()) == 2, "both listed on the page")
         l, t, r, b = ov.region()
@@ -399,6 +626,12 @@ def window_checks(work):
               ov.panel.name.cget("text"))
         page._selected()
         check(str(page.ebay_btn.cget("state")) == "normal", "eBay button on")
+        if ov.tracker is not None:
+            frame, _ = card_on_mat(framed_card(3), size=(300, 400), centre=(150, 200),
+                                   height=300, angle=8)
+            ov._watch(frame)
+            check(ov.quad is not None and ov.canvas.find_withtag("quad"), "outline drawn")
+            ov._watch(Image.new("RGB", (300, 400), (46, 92, 70)))
         ov.toggle_pause()
         n = len(grabbed)
         for _ in range(30):
@@ -422,9 +655,12 @@ def main():
         reading_checks()
         lookup_checks()
         run_checks(work)
+        snapshot_checks(work)
+        uk_checks()
         catalog.set_cache_dir(os.path.join(work, "cache-printings"))
         printings_checks()
         pick_run_checks()
+        detector_card_checks()
         key_checks(work)
         window_checks(work)
     finally:

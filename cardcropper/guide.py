@@ -173,8 +173,15 @@ When the picture holds still, the card is read once — by Claude, from the fram
 matched to the catalogue. Its reference prices appear beside the frame within seconds:
 Cardmarket's daily guide and TCGplayer. ⟳ reads the picture now; ⏸ pauses.
 
+With eBay UK sold ticked, recent eBay UK sales (Comp Finder, the Market page's
+sign-in) follow a few seconds later. The outline drawn in the frame is the card being
+followed — yellow while it moves, green when it is held.
+
 Every card read is listed here and kept in live-lookups.csv. Pick one for eBay sold
 listings, Card lookup (all its printings), or UK sold prices on the Market page.
+
+Keep pictures saves each read; Review… shows the captured card beside the one picked so
+you can mark it right (1) or wrong (2) and see how well it did over a stream.
 
 What it cannot see through a stream: condition, foil on a flat picture, or a fake. A
 card that comes in more than one printing is flagged — ask which one it is. A graded

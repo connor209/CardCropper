@@ -16,6 +16,7 @@ from . import folders, live, ui
 COLUMNS = (("time", "Time", 64), ("card", "Card", 180, {"stretch": True}),
            ("number", "No.", 80), ("set", "Set", 140, {"stretch": True}),
            ("printing", "Read as", 90), ("price", "Reference price", 190, {"stretch": True}),
+           ("uk", "eBay UK sold", 90, {"anchor": "e"}),
            ("match", "Match", 56, {"anchor": "e"}), ("status", "Status", 80))
 GAME_LABELS = {"Auto": "auto", "Pokémon": "pokemon", "Yu-Gi-Oh": "yugioh"}
 STATUS_WORDS = {"ok": "matched", "check": "check", "not found": "not found",
@@ -33,6 +34,7 @@ class LiveTab(ttk.Frame):
         self.actions = actions or {}
         self.overlay = None
         self.results = {}          # tree iid -> live.Result
+        self.recorded = {}         # id -> live.Result already written to the CSV
         self.worker = None         # the overlay's thread, for the app's busy check
 
         bar = ttk.Frame(self)
@@ -53,6 +55,21 @@ class LiveTab(ttk.Frame):
                   lambda _e: folders.save_settings(live_game=self.game_var.get()))
         ui.tip(game, "Tell the reader which game the stream sells. Auto works it out from "
                      "the card.")
+        settings = folders.load_settings()
+        self.snap_var = tk.BooleanVar(value=settings.get("live_snapshots", True))
+        snap = ttk.Checkbutton(bar, text="Keep pictures", variable=self.snap_var,
+                               command=lambda: folders.save_settings(
+                                   live_snapshots=self.snap_var.get()))
+        snap.pack(side="left", padx=(12, 0))
+        ui.tip(snap, "Save the frame, the card as captured and the printing chosen for every "
+                     "read, so you can check them afterwards with Review….")
+        self.uk_var = tk.BooleanVar(value=settings.get("live_uk", True))
+        uk = ttk.Checkbutton(bar, text="eBay UK sold", variable=self.uk_var,
+                             command=lambda: folders.save_settings(live_uk=self.uk_var.get()))
+        uk.pack(side="left", padx=(8, 0))
+        ui.tip(uk, "Also look up recent eBay UK sales through Comp Finder (the Market page's "
+                   "sign-in), priced by the same house rules. It arrives a little after the "
+                   "reference prices.")
         key = ttk.Button(bar, text="API key…", command=self.set_key)
         key.pack(side="left", padx=(12, 0))
         ui.tip(key, "The Anthropic API key used to read cards (kept in the settings folder). "
@@ -62,6 +79,10 @@ class LiveTab(ttk.Frame):
         ui.tip(clear, "Empty the list on screen. live-lookups.csv keeps every card.")
         hist = ttk.Button(bar, text="History file", command=self.open_history)
         hist.pack(side="right", padx=(0, 6))
+        review = ttk.Button(bar, text="Review…", command=self.open_review)
+        review.pack(side="right", padx=(0, 6))
+        ui.tip(review, "Go through the cards read today, the captured card beside the one "
+                       "picked, and mark each right or wrong (keys 1 and 2).")
         ui.tip(hist, "Open live-lookups.csv: every card read, with its prices and links.")
 
         self.ready_lbl = ttk.Label(self, style="Small.TLabel")
@@ -116,12 +137,17 @@ class LiveTab(ttk.Frame):
         from .live_overlay import LiveOverlay
         self.overlay = LiveOverlay(self.winfo_toplevel(), game=self.game,
                                    on_result=self.add, on_close=self._closed,
-                                   on_more=self._more,
+                                   on_more=self._more, on_update=self.uk_arrived,
+                                   snapshots=self.snap_var.get, uk=self.uk_var.get,
                                    geometry=folders.load_settings().get("live_geometry"))
         self.open_btn.configure(text="Close overlay")
 
     def _closed(self, geometry):
         folders.save_settings(live_geometry=geometry)
+        for res in self.results.values():
+            if (res.uk or {}).get("pending"):
+                res.uk = {}         # the overlay is shut: keep the row without it
+                self._record(res)
         self.overlay = None
         self.open_btn.configure(text="Open overlay")
 
@@ -138,27 +164,55 @@ class LiveTab(ttk.Frame):
 
     # ------------------------------------------------------------ the list
 
-    def add(self, res):
-        live.record(res)
-        if res.status == "no card":
-            return
+    def _values(self, res):
         card = res.card
         r = res.reading or {}
+        uk = res.uk or {}
+        uk_text = (f"£{uk['price']:.2f} ({uk['n']})" if uk.get("price") is not None else
+                   "…" if uk.get("pending") else "none" if uk.get("n") == 0 else
+                   "—" if uk.get("error") else "")
+        return (res.when, card.name if card else (r.get("name") or "—"),
+                (card.number if card else r.get("number", "")),
+                (card.set_name if card else r.get("set", "")),
+                r.get("printing", "") if r.get("printing") != "unknown" else "",
+                res.headline if res.status != "error" else res.error[:80], uk_text,
+                f"{res.score:.2f}" if res.score is not None else "",
+                STATUS_WORDS.get(res.status, res.status))
+
+    def add(self, res):
+        if not (res.uk or {}).get("pending"):
+            self._record(res)       # else once its UK price is in (uk_arrived)
+        if res.status == "no card":
+            return
         tag = {"ok": (), "check": ("check",), "error": ("bad",)}.get(res.status, ("faint",))
-        values = (res.when, card.name if card else (r.get("name") or "—"),
-                  (card.number if card else r.get("number", "")),
-                  (card.set_name if card else r.get("set", "")),
-                  r.get("printing", "") if r.get("printing") != "unknown" else "",
-                  res.headline if res.status != "error" else res.error[:80],
-                  f"{res.score:.2f}" if res.score is not None else "",
-                  STATUS_WORDS.get(res.status, res.status))
-        iid = self.tv.insert("", 0, values=values, tags=tag)
+        iid = self.tv.insert("", 0, values=self._values(res), tags=tag)
         self.results[iid] = res
         self.tv.selection_set(iid)
+
+    def uk_arrived(self, res):
+        """A lookup's eBay UK sold price arrived."""
+        self._record(res)
+        for iid, r in self.results.items():
+            if r is res:
+                self.tv.item(iid, values=self._values(res))
+        if self.current() is res:
+            self._selected()
+
+    def open_review(self):
+        from .live_review import ReviewWindow
+        ReviewWindow(self.winfo_toplevel())
+
+    def _record(self, res):
+        """One row in live-lookups.csv per lookup, however its UK price arrives."""
+        if id(res) not in self.recorded:
+            self.recorded[id(res)] = res
+            live.record(res)
 
     def clear(self):
         self.tv.delete(*self.tv.get_children())
         self.results.clear()
+        self.recorded = {k: r for k, r in self.recorded.items()
+                         if (r.uk or {}).get("pending")}
         self._selected()
 
     def current(self):
@@ -172,7 +226,7 @@ class LiveTab(ttk.Frame):
         if res is None:
             self.detail.configure(text="")
             return
-        parts = [res.label, res.headline] + list(res.lines) + [f"• {f}" for f in res.findings]
+        parts = [res.label, res.headline, live.uk_line(res.uk)] + list(res.lines) + [f"• {f}" for f in res.findings]
         if res.error:
             parts.append(res.error)
         self.detail.configure(text="\n".join(p for p in parts if p))
