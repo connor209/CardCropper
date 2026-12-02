@@ -1114,7 +1114,9 @@ the card reads better. Clicks inside the frame go through to the stream.
   catalogue's pictures — a flattened card picks the right printing far more
   often than a rough crop. A slab's card is found inside the slab. On a busy
   background (a playmat full of art) no outline may be found; it then cuts
-  around where Claude says the card is, or the frame as a whole.
+  around where Claude says the card is, or the frame as a whole. Untick
+  **Find card edges** to turn this off: the card is then read once the whole
+  picture holds still, and cut out roughly.
 - **The first look at a name is slower.** Every printing's picture is
   downloaded once (about 20 seconds for Pikachu) and kept on disk; after that
   the same name takes a second or two plus the time Claude takes.

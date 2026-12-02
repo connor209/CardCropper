@@ -391,6 +391,8 @@ def detector_card_checks():
     img, how = live.card_picture(Image.new("RGB", (400, 300), (40, 90, 60)),
                                  {"box": (0.25, 0.1, 0.75, 0.9)})
     check(how == "loose crop", how)
+    img, how = live.card_picture(frame, {"box": (0.25, 0.1, 0.75, 0.9)}, detect=False)
+    check(how == "loose crop", "edges off: cut roughly")
 
 
 class FakeClient:
@@ -559,7 +561,7 @@ def window_checks(work):
 
         calls = []
 
-        def runner(img, game="auto", quad=None):
+        def runner(img, game="auto", quad=None, detect=True):
             calls.append(game)
             pika = synthetic(1)
             return live.lookup(pika_reading(), img, get=FakeGet(),
@@ -638,6 +640,10 @@ def window_checks(work):
             ov._watch(frame)
             check(ov.quad is not None and ov.canvas.find_withtag("quad"), "outline drawn")
             ov._watch(Image.new("RGB", (300, 400), (46, 92, 70)))
+            ov.track = lambda: False                 # "Find card edges" unticked
+            ov._watch(frame)
+            check(ov.quad is None and not ov.canvas.find_withtag("quad"), "no outline when off")
+            ov.track = lambda: True
         ov.toggle_pause()
         n = len(grabbed)
         for _ in range(30):

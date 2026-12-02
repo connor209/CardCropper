@@ -175,7 +175,8 @@ Cardmarket's daily guide and TCGplayer. ⟳ reads the picture now; ⏸ pauses.
 
 With eBay UK sold ticked, recent eBay UK sales (Comp Finder, the Market page's
 sign-in) follow a few seconds later. The outline drawn in the frame is the card being
-followed — yellow while it moves, green when it is held.
+followed — yellow while it moves, green when it is held (untick Find card edges to
+turn that off).
 
 Every card read is listed here and kept in live-lookups.csv. Pick one for eBay sold
 listings, Card lookup (all its printings), or UK sold prices on the Market page.

@@ -93,6 +93,7 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Resting the pointer on a row pops out the captured card beside the pick.
 - [ ] Note how many seconds a first-time card takes, and a repeated one.
 - [ ] The outline follows a card moved about (yellow) and turns green when it is held.
+- [ ] Untick Find card edges: no outline; cards are still read when the picture holds still.
 - [ ] Signed in to Comp Finder: "eBay UK sold: £…" arrives under the prices and in
       the list's eBay UK sold column. Signed out: it says to sign in, nothing else breaks.
 - [ ] Leave it on a stream for ~10 minutes, then Review…: every read is there with

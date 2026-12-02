@@ -64,9 +64,18 @@ class LiveTab(ttk.Frame):
         snap = ttk.Checkbutton(bar, text="Keep pictures", variable=self.snap_var,
                                command=lambda: folders.save_settings(
                                    live_snapshots=self.snap_var.get()))
-        snap.pack(side="left", padx=(12, 0))
+        snap.pack(side="left", padx=(8, 0))
         ui.tip(snap, "Save the frame, the card as captured and the printing chosen for every "
                      "read, so you can check them afterwards with Review….")
+        self.track_var = tk.BooleanVar(value=settings.get("live_track", True))
+        track = ttk.Checkbutton(bar, text="Find card edges", variable=self.track_var,
+                                command=lambda: folders.save_settings(
+                                    live_track=self.track_var.get()))
+        track.pack(side="left", padx=(12, 0))
+        ui.tip(track, "Follow the card's outline as it moves (drawn on the frame) and cut the "
+                      "card out along it before matching — usually the better match. Untick "
+                      "if the outline keeps landing on the wrong thing: the card is then read "
+                      "once the whole picture holds still, and cut out roughly.")
         self.uk_var = tk.BooleanVar(value=settings.get("live_uk", True))
         uk = ttk.Checkbutton(bar, text="eBay UK sold", variable=self.uk_var,
                              command=lambda: folders.save_settings(live_uk=self.uk_var.get()))
@@ -144,6 +153,7 @@ class LiveTab(ttk.Frame):
                                    on_result=self.add, on_close=self._closed,
                                    on_more=self._more, on_update=self.uk_arrived,
                                    snapshots=self.snap_var.get, uk=self.uk_var.get,
+                                   track=self.track_var.get,
                                    geometry=folders.load_settings().get("live_geometry"))
         self.open_btn.configure(text="Close overlay")
 

@@ -206,13 +206,15 @@ class LiveOverlay:
 
     def __init__(self, master, game=lambda: "auto", on_result=None, on_close=None,
                  on_more=None, geometry=None, runner=None, grabber=None,
-                 snapshots=lambda: True, uk=lambda: False, on_update=None, uk_price=None):
+                 snapshots=lambda: True, uk=lambda: False, on_update=None, uk_price=None,
+                 track=lambda: True):
         self.master = master
         self.game = game
         self.on_result = on_result
         self.on_close = on_close
         self.runner = runner or live.run
         self.snapshots = snapshots      # () -> keep pictures of each lookup for review
+        self.track = track              # () -> find the card's edges (outline) or not
         self.uk = uk                    # () -> also fetch eBay UK sold prices
         self.on_update = on_update      # (res) once its UK price is in
         self.uk_price = uk_price or live.uk_price
@@ -413,7 +415,13 @@ class LiveOverlay:
         """
         now = time.monotonic()
         frame_state = self.detector.feed(img, now)
-        card_state, quad = self.tracker.feed(img, now) if self.tracker else ("none", None)
+        tracking = self.tracker is not None and self.track()
+        if tracking:
+            card_state, quad = self.tracker.feed(img, now)
+        else:
+            card_state, quad = "none", None
+            if self.quad is not None and self.tracker is not None:
+                self.tracker = type(self.tracker)()     # switched off: start afresh next time
         self.quad = quad
         self._draw_quad(quad, card_state)
         if self._busy():
@@ -450,9 +458,10 @@ class LiveOverlay:
         self.count += 1
         self._status("Live lookup · reading the card…", FRAME_BUSY)
         game = self.game()
+        detect = self.track()
 
         def work():
-            res = self.runner(img, game=game, quad=quad)
+            res = self.runner(img, game=game, quad=quad, detect=detect)
             if self.snapshots():
                 live.save_snapshot(res, img)
             want_uk = self.uk() and res.status in ("ok", "check", "not found") and res.title
@@ -529,7 +538,7 @@ class LiveOverlay:
             self.detector.prev = live.thumb(img)
             self.detector.last_read = live.thumb(img)
             quad = None
-            if self.tracker is not None:
+            if self.tracker is not None and self.track():
                 from . import live_detect
                 quad = live_detect.best_card(img)
             self._start(img, quad)

@@ -341,18 +341,21 @@ def crop_box(img, box):
     return img.crop(rect)
 
 
-def card_picture(frame, reading, quad=None):
+def card_picture(frame, reading, quad=None, detect=True):
     """
     The card cut out of the frame for comparing with catalogue pictures, and
     how it was found: flattened from the overlay's outline ("outline"), from
     an outline found where the model says the card is ("near the reading"),
     or the model's box cut loosely ("loose crop"). Flattened is far better:
     98% against 35% right first time on simulated stream frames.
+
+    With `detect` off (the page's "Find card edges" unticked) no outline is
+    looked for: the model's box is cut loosely.
     """
     if frame is None:
         return None, ""
     from . import live_detect
-    if live_detect.available():
+    if detect and live_detect.available():
         try:
             if quad is not None:
                 return live_detect.rectify(frame, quad), "outline"
@@ -679,7 +682,7 @@ def pick_from_sheet(card_img, images, name, client_):
 
 
 def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_for=None,
-           picker=None, quad=None):
+           picker=None, quad=None, detect=True):
     """
     A reading (from `identify`) → a Result: the catalogue card it is, its
     reference prices and what a buyer should check. Never raises for a card
@@ -689,7 +692,7 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
     now = _dt.datetime.now().strftime("%H:%M:%S")
     if not reading.get("card_visible"):
         return Result(now, "no card", reading, frame=frame)
-    card_img, res_found_by = card_picture(frame, reading, quad)
+    card_img, res_found_by = card_picture(frame, reading, quad, detect)
     res = Result(now, "not found", reading, frame=card_img, found_by=res_found_by)
     title_guess = " ".join(p for p in (reading["name"], reading["number"], reading["set"]) if p)
     res.ebay_url = catalog.ebay_sold_url(title_guess)
