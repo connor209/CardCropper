@@ -1164,6 +1164,21 @@ Every card read is listed on the page (newest first) and appended to
 price and an eBay sold link. Rest the pointer on a row to pop out the card as
 it was captured beside the catalogue picture picked for it.
 
+**What it actually sold for.** **£** on the frame's bar opens a second,
+purple frame, the *sale box*: lay it over the stream's auction panel (lot
+number, price, countdown — on eBay Live the box with "#007 · £7.00 · 00:03").
+It reads the panel, as seldom as the timer allows (every 20 seconds at most
+while there is time left, every second in the last few), and when a lot ends
+it records the price against the card read for it — the newest card read
+while that lot was up. The price shows in the list's **Sold for** column,
+in Review…, and in `live-sales.csv` (**Sales file**) beside the card, its
+reference price and the UK sold price, so you can see how the stream's prices
+compare. If the "sold" moment is missed (the next lot appears first), the
+last price seen is kept and marked "last price seen"; a lot that ends with no
+bids is "unsold". ⏸ pauses both frames; the sale box opens with the overlay
+if it was open last time. Each read is one short request, like reading a
+card.
+
 **Checking how well it did.** With **Keep pictures** ticked (the default),
 every read is saved to `live-snapshots/<day>/<time>/` in the settings
 folder: the whole frame, the card as it was cut out and compared, the

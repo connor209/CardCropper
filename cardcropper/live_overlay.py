@@ -41,6 +41,8 @@ OUTLINE = "#22c55e"      # the card's outline, once it is held still
 OUTLINE_MOVING = "#facc15"
 MIN_GAP = 1.5            # seconds between two lookups, at least
 PANEL_W = 320
+SALE_FRAME = "#9333ea"   # the sale box, so the two frames are not mixed up
+SALE_SOLD = "#1a7f37"
 IS_WIN = sys.platform.startswith("win")
 
 
@@ -207,7 +209,8 @@ class LiveOverlay:
     def __init__(self, master, game=lambda: "auto", on_result=None, on_close=None,
                  on_more=None, geometry=None, runner=None, grabber=None,
                  snapshots=lambda: True, uk=lambda: False, on_update=None, uk_price=None,
-                 track=lambda: True):
+                 track=lambda: True, on_sale=None, sale_reader=None, sale_geometry=None,
+                 sale_open=False, on_sale_box=None):
         self.master = master
         self.game = game
         self.on_result = on_result
@@ -222,6 +225,11 @@ class LiveOverlay:
         self.uk_queue = queue.Queue()
         self.uk_thread = None
         self.grabber = grabber
+        self.on_sale = on_sale          # (sale) a lot finished, read by the sale box
+        self.sale_reader = sale_reader
+        self.sale_geometry = sale_geometry
+        self.on_sale_box = on_sale_box  # (open, geometry) the sale box opened / shut
+        self.sale_box = None
         self.detector = live.StillDetector()
         from . import live_detect
         self.tracker = live_detect.CardTracker() if live_detect.available() else None
@@ -270,7 +278,11 @@ class LiveOverlay:
         self.title.pack(side="left", fill="x", expand=True)
         for text, cmd, tip in (("✕", self.close, "Close the overlay."),
                                ("⟳", self.look_now, "Read the picture in the frame now."),
-                               ("⏸", self.toggle_pause, "Pause / resume watching.")):
+                               ("⏸", self.toggle_pause, "Pause / resume watching (the sale "
+                                                        "box too)."),
+                               ("£", self.toggle_sale, "Sale box: a second frame to lay over "
+                                                       "the auction panel (lot, price, timer). "
+                                                       "It records what each lot sold for.")):
             b = tk.Label(bar, text=text, bg=BAR_BG, fg=BAR_FG, font=(font, 11), padx=8,
                          cursor="hand2")
             b.pack(side="right")
@@ -302,6 +314,8 @@ class LiveOverlay:
         self._draw()
         self._tick_job = w.after(INTERVAL_MS, self._tick)
         self._poll_job = w.after(100, self._poll)
+        if sale_open:
+            self.toggle_sale()
 
     # ------------------------------------------------------------ geometry
 
@@ -543,6 +557,27 @@ class LiveOverlay:
                 quad = live_detect.best_card(img)
             self._start(img, quad)
 
+    def toggle_sale(self):
+        """Open or shut the sale box."""
+        if self.sale_box is not None and not self.sale_box.closed:
+            self.sale_box.close()
+            return
+        self.sale_box = SaleBox(self.master, reader=self.sale_reader, on_sale=self._sold,
+                                geometry=self.sale_geometry, grabber=self.grabber,
+                                scale=self.scale, on_close=self._sale_closed,
+                                paused=lambda: self.paused)
+        if self.on_sale_box:
+            self.on_sale_box(True, self.sale_box.geometry())
+
+    def _sold(self, sale):
+        if self.on_sale:
+            self.on_sale(sale)
+
+    def _sale_closed(self, geometry):
+        self.sale_geometry = geometry
+        if self.on_sale_box:
+            self.on_sale_box(False, geometry)
+
     def toggle_pause(self):
         self.paused = not self.paused
         self.pause_btn.configure(text="▶" if self.paused else "⏸")
@@ -553,6 +588,12 @@ class LiveOverlay:
             return
         self.closed = True
         geo = self.win.geometry()
+        if self.sale_box is not None and not self.sale_box.closed:
+            # Shut with the overlay, but opened again with it next time.
+            self.sale_box.on_close = None
+            g = self.sale_box.close()
+            if self.on_sale_box:
+                self.on_sale_box(True, g)
         for job in (self._tick_job, self._poll_job):
             try:
                 self.win.after_cancel(job)
@@ -565,3 +606,225 @@ class LiveOverlay:
             pass
         if self.on_close:
             self.on_close(geo)
+
+
+class SaleBox:
+    """
+    A second, smaller frame, laid over the stream's auction panel (lot
+    number, price, countdown). It reads the panel with Claude — as seldom as
+    the timer allows (live.SaleTracker) — and tells `on_sale(sale)` when a
+    lot has finished and what it went for.
+    """
+
+    def __init__(self, master, reader=None, on_sale=None, geometry=None, grabber=None,
+                 scale=None, on_close=None, paused=lambda: False):
+        self.master = master
+        self.paused = paused            # () -> the overlay is paused: so is this
+        self.reader = reader or live.read_sale
+        self.on_sale = on_sale
+        self.on_close = on_close
+        self.grabber = grabber
+        self.tracker = live.SaleTracker()
+        self.events = queue.Queue()
+        self.worker = None
+        self.next_at = time.monotonic() + 0.5
+        self.reads = 0
+        self.sales = 0
+        self.closed = False
+        self._drag = None
+        self._colour = SALE_FRAME
+
+        w = self.win = tk.Toplevel(master)
+        w.overrideredirect(True)
+        try:
+            w.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        w.configure(bg=KEY)
+        self.hollow = False
+        if IS_WIN:
+            try:
+                w.attributes("-transparentcolor", KEY)
+                self.hollow = True
+            except tk.TclError:
+                pass
+        self.fill = KEY if self.hollow else "#000000"
+        if not self.hollow:
+            w.configure(bg=self.fill)
+            try:
+                w.attributes("-alpha", 0.35)
+            except tk.TclError:
+                pass
+        w.geometry(geometry or self._default_geometry())
+
+        bar = tk.Frame(w, bg=BAR_BG, height=BAR_H)
+        bar.pack(fill="x", side="top")
+        bar.pack_propagate(False)
+        font = ui._family() if hasattr(ui, "_family") else "Segoe UI"
+        self.title = tk.Label(bar, text="Sale box · lay me over the auction panel", bg=BAR_BG,
+                              fg=BAR_FG, font=(font, 9), anchor="w", padx=8)
+        self.title.pack(side="left", fill="x", expand=True)
+        x = tk.Label(bar, text="✕", bg=BAR_BG, fg=BAR_FG, font=(font, 11), padx=8,
+                     cursor="hand2")
+        x.pack(side="right")
+        x.bind("<Button-1>", lambda _e: self.close())
+        ui.tip(x, "Close the sale box.")
+        for wdg in (bar, self.title):
+            wdg.bind("<ButtonPress-1>", self._start_move)
+            wdg.bind("<B1-Motion>", self._move)
+        ui.tip(self.title, "Cover the lot number, price and timer. The final price of each "
+                           "lot is recorded against the card read for it.")
+        self.canvas = tk.Canvas(w, bg=self.fill, highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", lambda _e: self._draw())
+        grip = tk.Label(w, text="◢", bg=BAR_BG, fg=BAR_FG, font=(font, 10),
+                        cursor="size_nw_se" if IS_WIN else "bottom_right_corner")
+        grip.place(relx=1.0, rely=1.0, anchor="se")
+        grip.bind("<ButtonPress-1>", self._start_resize)
+        grip.bind("<B1-Motion>", self._resize)
+        w.update_idletasks()
+        if scale is not None:
+            self.scale = scale
+        else:
+            self.scale = measure_scale(master) if grabber is None else 1.0
+        self._draw()
+        self._tick_job = w.after(INTERVAL_MS, self._tick)
+
+    def _default_geometry(self):
+        sw, sh = self.master.winfo_screenwidth(), self.master.winfo_screenheight()
+        w, h = 360, 150 + BAR_H
+        return f"{w}x{h}+{max(0, sw // 2 - w // 2)}+{max(0, sh - h - 120)}"
+
+    def geometry(self):
+        return self.win.geometry()
+
+    def _draw(self):
+        c = self.canvas
+        c.delete("all")
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 10 or h < 10:
+            return
+        c.create_rectangle(BORDER // 2, BORDER // 2, w - BORDER // 2 - 1, h - BORDER // 2 - 1,
+                           outline=self._colour, width=BORDER)
+
+    def _start_move(self, e):
+        self._drag = (e.x_root, e.y_root, self.win.winfo_x(), self.win.winfo_y())
+
+    def _move(self, e):
+        if self._drag:
+            x0, y0, wx, wy = self._drag
+            self.win.geometry(f"+{wx + e.x_root - x0}+{wy + e.y_root - y0}")
+
+    def _start_resize(self, e):
+        self._drag = (e.x_root, e.y_root, self.win.winfo_width(), self.win.winfo_height())
+
+    def _resize(self, e):
+        if self._drag:
+            x0, y0, w, h = self._drag
+            self.win.geometry(f"{max(120, w + e.x_root - x0)}x{max(60, h + e.y_root - y0)}")
+
+    def region(self):
+        c = self.canvas
+        s = self.scale
+        x, y = c.winfo_rootx() + BORDER, c.winfo_rooty() + BORDER
+        w, h = c.winfo_width() - 2 * BORDER, c.winfo_height() - 2 * BORDER
+        return (int(x * s), int(y * s), int((x + w) * s), int((y + h) * s))
+
+    def grab(self):
+        box = self.region()
+        if self.grabber is not None:
+            return self.grabber(box)
+        if box[2] - box[0] < 20 or box[3] - box[1] < 10:
+            return None
+        if self.hollow:
+            return ImageGrab.grab(bbox=box, all_screens=True)
+        self.win.withdraw()
+        self.win.update()
+        try:
+            return ImageGrab.grab(bbox=box)
+        finally:
+            self.win.deiconify()
+
+    def _status(self, text, colour=None):
+        self.title.configure(text=text)
+        colour = colour or SALE_FRAME
+        if colour != self._colour:
+            self._colour = colour
+            self._draw()
+
+    def _tick(self):
+        if self.closed:
+            return
+        self._take()
+        busy = self.worker is not None and self.worker.is_alive()
+        if self.paused():
+            self._status("Sale box · paused")
+        elif not busy and time.monotonic() >= self.next_at:
+            try:
+                img = self.grab()
+            except Exception as exc:                        # noqa: BLE001
+                img = None
+                self._status(f"Sale box · capture failed: {exc}"[:60], FRAME_BUSY)
+                self.next_at = time.monotonic() + 5
+            if img is not None:
+                self.reads += 1
+
+                def work(img=img):
+                    try:
+                        self.events.put(("reading", self.reader(img)))
+                    except Exception as exc:                # noqa: BLE001
+                        self.events.put(("error", str(exc) or exc.__class__.__name__))
+                self.worker = threading.Thread(target=work, daemon=True)
+                self.worker.start()
+        self._tick_job = self.win.after(INTERVAL_MS, self._tick)
+
+    def _take(self):
+        """Readings back from the worker → the tracker → finished lots."""
+        try:
+            while True:
+                kind, r = self.events.get_nowait()
+                if kind == "error":
+                    self._status(f"Sale box · read failed: {r}"[:70], FRAME_BUSY)
+                    self.next_at = time.monotonic() + 10
+                    continue
+                sales, wait = self.tracker.feed(r)
+                self.next_at = time.monotonic() + wait
+                self._show(r)
+                for sale in sales:
+                    self.sales += 1
+                    self._status(f"Sale · {live.sale_line(sale)}"[:70], SALE_SOLD)
+                    if self.on_sale:
+                        self.on_sale(sale)
+        except queue.Empty:
+            pass
+
+    def _show(self, r):
+        state = r.get("state")
+        if state in ("none", "waiting"):
+            self._status("Sale box · waiting for a lot" if state == "waiting" else
+                         "Sale box · no auction panel in the frame")
+            return
+        cur = r.get("currency") or "£"
+        left = r.get("time_left")
+        parts = [r.get("lot") or r.get("title") or "lot", live.money(r.get("price"), cur),
+                 f"{left // 60}:{left % 60:02d}" if left is not None and state == "bidding"
+                 else state]
+        self._status("Sale · " + " · ".join(p for p in parts if p))
+
+    def close(self):
+        """Shut it; returns its last geometry."""
+        if self.closed:
+            return self._geo
+        self.closed = True
+        geo = self._geo = self.win.geometry()
+        try:
+            self.win.after_cancel(self._tick_job)
+        except tk.TclError:
+            pass
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+        if self.on_close:
+            self.on_close(geo)
+        return geo

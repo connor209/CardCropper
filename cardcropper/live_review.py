@@ -231,6 +231,9 @@ class ReviewWindow:
         uk = live.uk_line(d.get("uk"))
         if uk:
             lines.append(uk)
+        sold = live.sale_line(d.get("sold"))
+        if sold:
+            lines.append(sold)
         lines += [f"• {f['text']}" for f in d.get("findings") or []]
         if d.get("error"):
             lines.append(d["error"])

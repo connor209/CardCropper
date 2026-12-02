@@ -8,6 +8,7 @@ overlay itself is built, fed a fake screen and closed.
     python3 -m tests.live_smoke
 """
 
+import json
 import os
 import shutil
 import sys
@@ -689,6 +690,75 @@ def key_checks(work):
             os.environ[live.KEY_ENV] = old_env
 
 
+def panel(state, price="", timer="", lot="#007", title="Card on Screen", winner=""):
+    return json.dumps({"visible": state != "none", "lot": lot, "title": title,
+                       "price": price, "postage": "£2.90" if price else "",
+                       "timer": timer, "state": state, "winner": winner})
+
+
+def sale_checks(work):
+    check(live.parse_money("£7.00") == (7.0, "£"), live.parse_money("£7.00"))
+    check(live.parse_money("1.234,50 €") == (1234.5, "€"), live.parse_money("1.234,50 €"))
+    check(live.parse_money("$1,050") == (1050.0, "$"), live.parse_money("$1,050"))
+    check(live.parse_money("") == (None, ""), "no price")
+    check(live.parse_timer("00:03") == 3 and live.parse_timer("1:05") == 65
+          and live.parse_timer("12s") == 12 and live.parse_timer("") is None, "timers")
+    r = live.parse_sale("Here: " + panel("bidding", "£7.00", "00:03"))
+    check(r["price"] == 7.0 and r["postage"] == 2.9 and r["time_left"] == 3
+          and r["state"] == "bidding" and r["lot"] == "#007", r)
+    check(live.parse_sale(panel("none"))["state"] == "none", "no panel")
+    check(live.parse_sale('{"state": "going going gone"}')["state"] == "none", "odd state")
+
+    # Seen sold: the price is the one on the sold screen, once.
+    t = live.SaleTracker()
+    p = live.parse_sale
+    sales, wait = t.feed(p(panel("bidding", "£3.00", "00:45")), now=0)
+    check(not sales and 20 >= wait > 10, ("long timer, read again later", wait))
+    sales, wait = t.feed(p(panel("bidding", "£6.00", "00:04")), now=40)
+    check(not sales and wait == t.FAST, ("near the end, read often", wait))
+    sales, _ = t.feed(p(panel("sold", "£7.00", "00:00", winner="bob")), now=45)
+    check(len(sales) == 1 and sales[0]["price"] == 7.0 and sales[0]["how"] == "seen sold"
+          and sales[0]["winner"] == "bob" and sales[0]["postage"] == 2.9, sales)
+    sales, _ = t.feed(p(panel("sold", "£7.00", "00:00")), now=46)
+    check(not sales, "a lot is recorded once")
+    sales, _ = t.feed(p(panel("bidding", "£1.00", "00:30", lot="#008")), now=50)
+    check(not sales and t.lot["lot"] == "#008", "next lot followed")
+    sales, _ = t.feed(p(panel("bidding", "£1.00", "00:25", lot="", title="")), now=55)
+    check(not sales and t.lot["lot"] == "#008", "a lot number missed once is the same lot")
+    # The sold screen was missed: the next lot shows up, the last price is kept.
+    sales, _ = t.feed(p(panel("bidding", "£2.00", "00:20", lot="#009")), now=80)
+    check(len(sales) == 1 and sales[0]["lot"] == "#008" and sales[0]["price"] == 1.0
+          and sales[0]["how"] == "last price seen", sales)
+    sales, _ = t.feed(p(panel("unsold", "", "", lot="#009")), now=90)
+    check(len(sales) == 1 and sales[0]["outcome"] == "unsold" and sales[0]["price"] is None,
+          sales)
+    # Same generic title, no lot numbers: bidding after a sale is a new lot.
+    t = live.SaleTracker()
+    t.feed(p(panel("bidding", "£5.00", "00:05", lot="")), now=0)
+    s1, _ = t.feed(p(panel("sold", "£5.00", "", lot="")), now=6)
+    t.feed(p(panel("bidding", "£1.00", "00:05", lot="")), now=10)
+    s2, _ = t.feed(p(panel("waiting", lot="", title="")), now=20)
+    check(len(s1) == 1 and len(s2) == 1 and s2[0]["price"] == 1.0, (s1, s2))
+    check(live.sale_line(s1[0]) == "Sold for £5.00 + £2.90 postage", live.sale_line(s1[0]))
+    check(live.sale_line(s2[0]).endswith("— last price seen"), live.sale_line(s2[0]))
+
+    fc = FakeClient(panel("bidding", "£7.00", "00:03"))
+    r = live.read_sale(synthetic(1).resize((1400, 500)), client_=fc)
+    check(r["price"] == 7.0 and fc.sent["model"] == live.MODEL, r)
+    import base64
+    import io
+    img = fc.sent["messages"][0]["content"][0]["source"]["data"]
+    with Image.open(io.BytesIO(base64.b64decode(img))) as im:
+        check(max(im.size) <= live.SALE_MAX_SIDE, im.size)
+
+    path = os.path.join(work, "sales.csv")
+    live.record_sale(s1[0], None, path)
+    with open(path, encoding="utf-8") as fh:
+        rows = fh.read().splitlines()
+    check(len(rows) == 2 and rows[0].startswith("date,time,lot") and ",5.00,2.90," in rows[1],
+          rows)
+
+
 def window_checks(work):
     """Build the page and the overlay against a fake screen, where there is a display."""
     try:
@@ -798,6 +868,35 @@ def window_checks(work):
             ov._watch(frame)
             check(ov.quad is None and not ov.canvas.find_withtag("quad"), "no outline when off")
             ov.track = lambda: True
+        # The sale box: a lot is bid on, then sold; the price goes against the card.
+        answers = [panel("bidding", "£6.00", "00:03"), panel("sold", "£7.00", "00:00")]
+        ov.sale_reader = lambda img: live.parse_sale(answers.pop(0) if answers else
+                                                     panel("waiting", lot="", title=""))
+        ov.on_sale, ov.on_sale_box = page.sold, page._sale_box
+        ov.toggle_sale()
+        box = ov.sale_box
+        check(box is not None and not box.closed, "sale box opened")
+        check(folders.load_settings().get("live_sale_open") is True, "remembered open")
+        for _ in range(200):
+            if got[-1].sold:
+                break
+            box.next_at = 0
+            root.update()
+            root.after(20)
+        newest = got[-1]
+        check(newest.sold.get("price") == 7.0, ("sold price on the newest card", newest.sold))
+        check(page.tv.set(page.tv.get_children()[0], "sold") == "£7.00",
+              page.tv.set(page.tv.get_children()[0], "sold"))
+        with open(os.path.join(newest.snapshot, "result.json"), encoding="utf-8") as fh:
+            check(json.load(fh)["sold"]["price"] == 7.0, "sold price kept for review")
+        with open(os.path.join(work, live.SALES_FILE), encoding="utf-8") as fh:
+            sales = fh.read().splitlines()
+        check(len(sales) == 2 and "Pikachu" in sales[1] and ",7.00," in sales[1], sales)
+        check(box.reads >= 2 and box.sales == 1, (box.reads, box.sales))
+        ov.toggle_sale()
+        check(box.closed and folders.load_settings().get("live_sale_open") is False,
+              "sale box shut, remembered shut")
+        ov.toggle_sale()
         ov.toggle_pause()
         n = len(grabbed)
         for _ in range(30):
@@ -807,6 +906,8 @@ def window_checks(work):
         ov.close()
         check(ov.closed, "closed")
         check("live_geometry" in folders.load_settings(), "frame position remembered")
+        check(ov.sale_box.closed and folders.load_settings().get("live_sale_open") is True,
+              "the sale box shuts with the overlay, and opens with it next time")
     finally:
         folders._settings_path = orig
         live.settings_dir = orig_dir
@@ -827,6 +928,7 @@ def main():
         lookup_checks()
         foreign_checks()
         run_checks(work)
+        sale_checks(work)
         snapshot_checks(work)
         uk_checks()
         catalog.set_cache_dir(os.path.join(work, "cache-printings"))

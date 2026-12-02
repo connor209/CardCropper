@@ -3,10 +3,12 @@ The "Live lookup" page: opens the overlay, and keeps the list of every card
 it read during a stream, so a card that went by too fast can be looked at
 again — on eBay, in Card lookup, or on the Market page.
 
-The list is also appended to live-lookups.csv in the settings folder.
+The list is also appended to live-lookups.csv in the settings folder, and
+what each lot sold for (the overlay's sale box) to live-sales.csv.
 """
 
 import os
+import time
 import tkinter as tk
 import webbrowser
 from tkinter import simpledialog, ttk
@@ -19,10 +21,12 @@ COLUMNS = (("time", "Time", 76), ("card", "Card", 180, {"stretch": True}),
            ("number", "No.", 80), ("set", "Set", 140, {"stretch": True}),
            ("printing", "Read as", 90), ("price", "Reference price", 190, {"stretch": True}),
            ("uk", "eBay UK sold", 90, {"anchor": "e"}),
+           ("sold", "Sold for", 80, {"anchor": "e"}),
            ("match", "Match", 56, {"anchor": "e"}), ("status", "Status", 80))
 GAME_LABELS = {"Auto": "auto", "Pokémon": "pokemon", "Yu-Gi-Oh": "yugioh"}
 PREVIEW = 260          # the hover popout's pictures, this tall
 PREVIEW_DELAY = 300    # ms the pointer rests on a row before it opens
+SALE_BEFORE = 120      # a card read up to this long before its lot was first seen is its card
 STATUS_WORDS = {"ok": "matched", "check": "check", "not found": "not found",
                 "unsupported": "no catalogue", "no card": "no card", "error": "error"}
 
@@ -38,6 +42,7 @@ class LiveTab(ttk.Frame):
         self.actions = actions or {}
         self.overlay = None
         self.results = {}          # tree iid -> live.Result
+        self.added = {}            # tree iid -> time.time() it was read
         self.recorded = {}         # id -> live.Result already written to the CSV
         self.worker = None         # the overlay's thread, for the app's busy check
 
@@ -90,6 +95,11 @@ class LiveTab(ttk.Frame):
         clear = ttk.Button(bar, text="Clear list", command=self.clear)
         clear.pack(side="right")
         ui.tip(clear, "Empty the list on screen. live-lookups.csv keeps every card.")
+        sales = ttk.Button(bar, text="Sales file",
+                           command=lambda: self.open_history(live.SALES_FILE))
+        sales.pack(side="right", padx=(0, 6))
+        ui.tip(sales, "Open live-sales.csv: what each lot sold for (the overlay's £ sale box), "
+                      "beside the card read for it and its reference and UK prices.")
         hist = ttk.Button(bar, text="History file", command=self.open_history)
         hist.pack(side="right", padx=(0, 6))
         review = ttk.Button(bar, text="Review…", command=self.open_review)
@@ -152,13 +162,17 @@ class LiveTab(ttk.Frame):
             self.overlay.close()
             return
         self._load_index()
+        settings = folders.load_settings()
         from .live_overlay import LiveOverlay
         self.overlay = LiveOverlay(self.winfo_toplevel(), game=self.game,
                                    on_result=self.add, on_close=self._closed,
                                    on_more=self._more, on_update=self.uk_arrived,
                                    snapshots=self.snap_var.get, uk=self.uk_var.get,
-                                   track=self.track_var.get,
-                                   geometry=folders.load_settings().get("live_geometry"))
+                                   track=self.track_var.get, on_sale=self.sold,
+                                   on_sale_box=self._sale_box,
+                                   sale_geometry=settings.get("live_sale_geometry"),
+                                   sale_open=settings.get("live_sale_open", False),
+                                   geometry=settings.get("live_geometry"))
         self.open_btn.configure(text="Close overlay")
 
     def _load_index(self):
@@ -187,6 +201,47 @@ class LiveTab(ttk.Frame):
         self.overlay = None
         self.open_btn.configure(text="Open overlay")
 
+    def _sale_box(self, is_open, geometry):
+        folders.save_settings(live_sale_open=is_open, live_sale_geometry=geometry)
+
+    def sold(self, sale):
+        """
+        The sale box saw a lot finish: put the price against the card read for
+        it — the newest read from while the lot was up — and keep it in
+        live-sales.csv either way.
+        """
+        res = self.card_for(sale)
+        if res is not None:
+            res.sold = sale
+            try:
+                live.write_result(res)
+            except OSError:
+                pass
+            for iid, r in self.results.items():
+                if r is res:
+                    self.tv.item(iid, values=self._values(res))
+            if self.current() is res:
+                self._selected()
+        live.record_sale(sale, res)
+        self.detail_note(live.sale_line(sale) + (f" — {res.label}" if res is not None else
+                                                 " — no card read for it"))
+
+    def card_for(self, sale):
+        start = sale.get("first_seen", time.time()) - SALE_BEFORE
+        end = sale.get("ended", time.time()) + 2
+        best = None
+        for iid, res in self.results.items():
+            at = self.added.get(iid, 0)
+            if res.sold or res.status == "error" or not start <= at <= end:
+                continue
+            if best is None or at > self.added[best]:
+                best = iid
+        return self.results[best] if best is not None else None
+
+    def detail_note(self, text):
+        if self.current() is None:
+            self.detail.configure(text=text)
+
     def _more(self, res):
         self.winfo_toplevel().deiconify()
         self.winfo_toplevel().lift()
@@ -212,6 +267,9 @@ class LiveTab(ttk.Frame):
                 (card.set_name if card else r.get("set", "")),
                 r.get("printing", "") if r.get("printing") != "unknown" else "",
                 res.headline if res.status != "error" else res.error[:80], uk_text,
+                live.money(res.sold.get("price"), res.sold.get("currency"))
+                if res.sold.get("price") is not None else
+                "unsold" if res.sold.get("outcome") == "unsold" else "",
                 f"{res.score:.2f}" if res.score is not None else "",
                 STATUS_WORDS.get(res.status, res.status))
 
@@ -223,6 +281,7 @@ class LiveTab(ttk.Frame):
         tag = {"ok": (), "check": ("check",), "error": ("bad",)}.get(res.status, ("faint",))
         iid = self.tv.insert("", 0, values=self._values(res), tags=tag)
         self.results[iid] = res
+        self.added[iid] = time.time()
         self.tv.selection_set(iid)
 
     def uk_arrived(self, res):
@@ -247,6 +306,7 @@ class LiveTab(ttk.Frame):
     def clear(self):
         self.tv.delete(*self.tv.get_children())
         self.results.clear()
+        self.added.clear()
         self.recorded = {k: r for k, r in self.recorded.items()
                          if (r.uk or {}).get("pending")}
         self._selected()
@@ -262,7 +322,8 @@ class LiveTab(ttk.Frame):
         if res is None:
             self.detail.configure(text="")
             return
-        parts = [res.label, res.headline, live.uk_line(res.uk)] + list(res.lines) + [f"• {f}" for f in res.findings]
+        parts = ([res.label, live.sale_line(res.sold), res.headline, live.uk_line(res.uk)]
+                 + list(res.lines) + [f"• {f}" for f in res.findings])
         if res.error:
             parts.append(res.error)
         self.detail.configure(text="\n".join(p for p in parts if p))
@@ -289,11 +350,14 @@ class LiveTab(ttk.Frame):
         if res is not None and self.actions.get("market"):
             self.actions["market"](res.title)
 
-    def open_history(self):
-        path = os.path.join(live.settings_dir(), live.HISTORY_FILE)
+    def open_history(self, name=live.HISTORY_FILE):
+        path = os.path.join(live.settings_dir(), name)
         if not os.path.exists(path):
-            self.detail.configure(text="Nothing has been read yet — the history file is made "
-                                       "with the first card.")
+            self.detail.configure(
+                text="Nothing has been read yet — the history file is made with the first card."
+                if name == live.HISTORY_FILE else
+                "No sales yet — open the sale box (£ on the overlay's bar) over the auction "
+                "panel; each lot's final price is kept here.")
             return
         try:
             os.startfile(path)                              # noqa: S606 (Windows)

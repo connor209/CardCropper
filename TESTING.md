@@ -101,6 +101,10 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] A Japanese card: found in the Japanese catalogue, or the same-art English card marked check.
 - [ ] Signed in to Comp Finder: "eBay UK sold: £…" arrives under the prices and in
       the list's eBay UK sold column. Signed out: it says to sign in, nothing else breaks.
+- [ ] £ on the overlay's bar: the purple sale box. Lay it over the auction panel; its
+      bar follows the lot ("Sale · #007 · £7.00 · 0:03"). When the lot ends the price
+      appears in the Sold for column against the card read for it, and in Sales file.
+      Tell me what the panel shows the moment a lot sells, and any price it got wrong.
 - [ ] Leave it on a stream for ~10 minutes, then Review…: every read is there with
       the captured card beside the pick; 1/2 mark and move on; the score line adds up.
 - [ ] Send me the day's live-snapshots folder (with your marks) to tune it.

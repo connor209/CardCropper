@@ -184,6 +184,10 @@ listings, Card lookup (all its printings), or UK sold prices on the Market page.
 The picture index (downloaded by itself, about 3 MB) lets it compare every printing at once,
 and find a card by its picture alone when the name cannot be read.
 
+£ on the frame's bar opens the sale box: lay it over the auction panel (lot, price,
+timer) and the price each lot ends at is recorded against the card read for it — in the
+Sold for column, Review… and live-sales.csv (Sales file).
+
 Keep pictures saves each read; Review… shows the captured card beside the one picked so
 you can mark it right (1) or wrong (2) and see how well it did over a stream.
 

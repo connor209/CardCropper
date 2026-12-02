@@ -432,6 +432,7 @@ class Result:
     snapshot: str = ""              # the folder its pictures were saved to
     sheet: list = field(default_factory=list)       # [(card, image)] shown to the model
     uk: dict = field(default_factory=dict)          # eBay UK sold comps, once fetched
+    sold: dict = field(default_factory=dict)        # what the lot went for (SaleTracker)
     candidates: int = 0
     headline: str = ""              # the one line of prices that matters
     lines: list = field(default_factory=list)       # further price lines
@@ -1173,6 +1174,8 @@ def snapshot_data(res):
         "sheet": [{"id": c.id, "name": c.name, "number": c.number, "set": c.set_name}
                   for c, _ in res.sheet],
         "uk": res.uk or {},
+        "sold": {k: v for k, v in (res.sold or {}).items()
+                 if k not in ("first_seen", "ended")},
         "verdict": "",
     })
 
@@ -1313,3 +1316,266 @@ def uk_price(res, post=None, cookie=None):
               "last": p.last_sold[:10], "method": p.method, "query": title,
               "left_out": len(p.excluded)}
     return res.uk
+
+
+# ---------------------------------------------------------------- what it sold for
+
+SALES_FILE = "live-sales.csv"
+SALE_MAX_SIDE = 800
+
+SALE_PROMPT = """This is a screenshot of the auction panel of a live-stream card sale
+(eBay Live, Whatnot or similar): the lot being sold, its current price or bid, a
+countdown timer, and perhaps who won it.
+
+Reply with JSON only, no prose:
+{"visible": true|false,
+ "lot": "<lot number as shown, e.g. #007; empty if none>",
+ "title": "<the lot's title as shown, e.g. Card on Screen>",
+ "price": "<the current or final price as shown, with its currency, e.g. £7.00; empty if none>",
+ "postage": "<postage as shown, e.g. £2.90; empty if none>",
+ "timer": "<the countdown as shown, e.g. 00:03; empty if none>",
+ "state": "bidding|sold|unsold|waiting|none",
+ "winner": "<the winning buyer's name if shown, else empty>"}
+
+state: "bidding" while the lot is open (a timer running or bids being taken);
+"sold" once it shows as sold or won, or the timer has reached zero with a bid on
+it; "unsold" if it ended with no bids; "waiting" between lots or before bidding
+opens; "none" if no auction panel is visible (then visible is false)."""
+
+SALE_STATES = ("bidding", "sold", "unsold", "waiting", "none")
+
+
+def parse_money(text):
+    """'£7.00' → (7.0, '£'); '1.234,50 €' → (1234.5, '€'); '' → (None, '')."""
+    text = str(text or "").strip()
+    cur = next((c for c in ("£", "€", "$", "¥") if c in text), "")
+    if not cur:
+        m = re.search(r"\b(GBP|EUR|USD|CAD|AUD)\b", text, re.I)
+        cur = {"GBP": "£", "EUR": "€", "USD": "$", "CAD": "$", "AUD": "$"}.get(
+            m.group(1).upper(), "") if m else ""
+    m = re.search(r"\d[\d.,\s]*", text)
+    if not m:
+        return None, cur
+    num = re.sub(r"\s", "", m.group(0)).rstrip(".,")
+    if re.search(r",\d{1,2}$", num) and "." not in num[-3:]:
+        num = num.replace(".", "").replace(",", ".")       # 1.234,50 — a decimal comma
+    else:
+        num = num.replace(",", "")
+    try:
+        return float(num), cur
+    except ValueError:
+        return None, cur
+
+
+def parse_timer(text):
+    """'00:03' → 3, '1:05' → 65, '0:01:10' → 70, '12s' → 12; None if there is none."""
+    text = str(text or "").strip()
+    parts = re.findall(r"\d+", text)
+    if not parts:
+        return None
+    if ":" in text:
+        secs = 0
+        for p in parts[-3:]:
+            secs = secs * 60 + int(p)
+        return secs
+    return int(parts[0]) * (60 if re.search(r"\d\s*m", text) else 1)
+
+
+def parse_sale(text):
+    """The model's JSON answer about the auction panel → a tidy dict, or raises ValueError."""
+    m = re.search(r"\{.*\}", text or "", re.S)
+    if not m:
+        raise ValueError(f"no JSON in the answer: {(text or '')[:200]}")
+    d = json.loads(m.group(0))
+    price, cur = parse_money(d.get("price"))
+    postage, pcur = parse_money(d.get("postage"))
+    state = str(d.get("state") or "none").lower().strip()
+    out = {
+        "visible": bool(d.get("visible", True)),
+        "lot": str(d.get("lot") or "").strip(),
+        "title": str(d.get("title") or "").strip(),
+        "price": price,
+        "postage": postage,
+        "currency": cur or pcur,
+        "time_left": parse_timer(d.get("timer")),
+        "state": state if state in SALE_STATES else "none",
+        "winner": str(d.get("winner") or "").strip(),
+    }
+    if not out["visible"]:
+        out["state"] = "none"
+    return out
+
+
+def read_sale(img, client_=None):
+    """Read the auction panel with Claude. Returns parse_sale's dict, or raises."""
+    content = [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                     "data": _jpeg_b64(img, SALE_MAX_SIDE)}},
+        {"type": "text", "text": SALE_PROMPT},
+    ]
+    c = client_ or client()
+    response = c.beta.messages.create(
+        model=MODEL,
+        max_tokens=1000,
+        output_config={"effort": EFFORT},
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+        messages=[{"role": "user", "content": content}],
+    )
+    if response.stop_reason == "refusal":
+        raise RuntimeError("the model declined to read this panel")
+    text = "".join(b.text for b in response.content if b.type == "text")
+    return parse_sale(text)
+
+
+def money(value, cur="£"):
+    return f"{cur or '£'}{value:,.2f}" if value is not None else ""
+
+
+class SaleTracker:
+    """
+    Follows the auction panel from one reading to the next and says when a
+    lot has finished and for how much. Readings are parse_sale's dicts.
+
+    A lot is finished when the panel says sold (or unsold), or — if that
+    moment was missed — when a new lot starts or the panel goes back to
+    waiting; then the last price seen is taken as the price it went for.
+
+    `feed` returns ([finished lots], seconds until the panel is worth reading
+    again). Reads are spaced by the timer: seldom while plenty of time is
+    left, every second or so near the end, when the final bids come in.
+    """
+
+    IDLE = 8.0          # between lots, or no panel in view
+    NEAR_END = 6        # seconds left from which it is read every FAST seconds
+    FAST = 1.0
+    AHEAD = 4.0         # wake this long before the timer is due to run out
+    MAX_WAIT = 20.0     # a timer can be extended by a late bid: never sleep longer
+
+    def __init__(self):
+        self.lot = None     # the lot being followed: dict
+        self.last = None    # the last reading
+
+    @staticmethod
+    def _other(a, b):
+        """Whether two readings are of different lots: by lot number, else by title."""
+        la, lb = ((x.get("lot") or "").lstrip("#0 ") for x in (a, b))
+        if la and lb:
+            return la != lb
+        ta, tb = ((x.get("title") or "").casefold().strip() for x in (a, b))
+        return bool(ta and tb and ta != tb)
+
+    def _new_lot(self, r, now):
+        self.lot = {"lot": r.get("lot", ""), "title": r.get("title", ""), "price": None,
+                    "postage": None, "currency": "", "winner": "", "first_seen": now,
+                    "last_seen": now, "done": False}
+
+    def _update(self, r, now):
+        lot = self.lot
+        for k in ("price", "postage"):
+            if r.get(k) is not None:
+                lot[k] = r[k]
+        lot["currency"] = r.get("currency") or lot["currency"]
+        lot["winner"] = r.get("winner") or lot["winner"]
+        lot["lot"] = lot["lot"] or r.get("lot", "")
+        lot["title"] = lot["title"] or r.get("title", "")
+        lot["last_seen"] = now
+
+    def _finish(self, outcome, how):
+        lot = self.lot
+        lot["done"] = True
+        return {"lot": lot["lot"], "title": lot["title"],
+                "price": lot["price"] if outcome != "unsold" else None,
+                "postage": lot["postage"], "currency": lot["currency"] or "£",
+                "outcome": outcome, "how": how, "winner": lot["winner"],
+                "first_seen": lot["first_seen"], "ended": lot["last_seen"],
+                "when": _dt.datetime.now().strftime("%H:%M:%S")}
+
+    def _missed(self):
+        """The lot followed ended unseen: what it was last seen at, if it had a price."""
+        lot = self.lot
+        if lot and not lot["done"] and lot["price"] is not None:
+            return self._finish("sold", "last price seen")
+        return None
+
+    def feed(self, r, now=None):
+        """One reading → ([finished lots], seconds until the next read)."""
+        now = time.time() if now is None else now
+        state = r.get("state", "none")
+        sales = []
+
+        def missed():
+            s = self._missed()
+            if s:
+                sales.append(s)
+
+        self.last = r
+        if state in ("none", "waiting"):
+            missed()
+            if self.lot and self.lot["done"]:
+                self.lot = None
+            return sales, self.IDLE
+        other = self.lot is not None and self._other(r, self.lot)
+        if self.lot is None or other or (self.lot["done"] and state == "bidding"):
+            missed()
+            self._new_lot(r, now)
+        self._update(r, now)
+        if state == "bidding":
+            left = r.get("time_left")
+            if left is None:
+                return sales, 3.0
+            if left <= self.NEAR_END:
+                return sales, self.FAST             # at zero: the "sold" screen comes next
+            return sales, min(self.MAX_WAIT, max(self.FAST, left - self.AHEAD))
+        if not self.lot["done"]:                    # sold / unsold, seen
+            sales.append(self._finish(state, "seen " + state))
+        return sales, self.IDLE / 2
+
+
+SALE_COLUMNS = ("date", "time", "lot", "title", "outcome", "sold", "postage", "currency",
+                "how", "winner", "card", "number", "set", "reference", "uk_sold",
+                "snapshot")
+
+
+def sale_line(sale):
+    """'Sold for £7.00 + £2.90 postage (#007)', 'Unsold (#007)', or ''."""
+    if not sale:
+        return ""
+    lot = f" ({sale['lot']})" if sale.get("lot") else ""
+    if sale.get("outcome") == "unsold":
+        return f"Unsold{lot}"
+    cur = sale.get("currency") or "£"
+    post = f" + {money(sale['postage'], cur)} postage" if sale.get("postage") else ""
+    seen = " — last price seen" if sale.get("how") == "last price seen" else ""
+    return f"Sold for {money(sale.get('price'), cur)}{post}{lot}{seen}"
+
+
+def record_sale(sale, res=None, path=None):
+    """Append a finished lot to live-sales.csv, with the card read for it if any."""
+    path = path or os.path.join(settings_dir(), SALES_FILE)
+    card = res.card if res is not None else None
+    r = (res.reading or {}) if res is not None else {}
+    row = {"date": _dt.date.today().isoformat(), "time": sale.get("when", ""),
+           "lot": sale.get("lot", ""), "title": sale.get("title", ""),
+           "outcome": sale.get("outcome", ""),
+           "sold": f"{sale['price']:.2f}" if sale.get("price") is not None else "",
+           "postage": f"{sale['postage']:.2f}" if sale.get("postage") is not None else "",
+           "currency": sale.get("currency", ""), "how": sale.get("how", ""),
+           "winner": sale.get("winner", ""),
+           "card": res.label if res is not None else "",
+           "number": card.number if card else r.get("number", ""),
+           "set": card.set_name if card else r.get("set", ""),
+           "reference": res.headline if res is not None else "",
+           "uk_sold": uk_line(res.uk) if res is not None else "",
+           "snapshot": res.snapshot if res is not None else ""}
+    try:
+        new = not os.path.exists(path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=SALE_COLUMNS)
+            if new:
+                w.writeheader()
+            w.writerow(row)
+    except OSError:
+        pass
+    return row
