@@ -11,6 +11,13 @@ name: Build card index
 
 on:
   workflow_dispatch:
+  # A change to how the index is built (or read) rebuilds it straight away.
+  push:
+    branches: ["main"]
+    paths:
+      - "tools/build_card_index.py"
+      - "cardcropper/card_index.py"
+      - ".github/workflows/build-card-index.yml"
   schedule:
     - cron: "17 4 3 * *"        # 04:17 UTC on the 3rd of each month
 
