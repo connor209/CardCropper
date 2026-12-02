@@ -716,6 +716,18 @@ def sale_checks(work):
     won = live.parse_sale(panel("unsold", "£45.00", "00:00", lot="#026", winner="tal0723",
                                 button="Sold out"))
     check(won["state"] == "sold" and won["winner"] == "tal0723", won)
+    # While bidding: "crharri96 is winning", £15.00, the button offering £16.00.
+    live_lot = live.parse_sale(panel("bidding", "£15.00", "00:03", lot="#078",
+                                     winner="crharri96", button="Bid £16.00"))
+    check(live_lot["state"] == "bidding" and live_lot["price"] == 15.0
+          and live_lot["winner"] == "crharri96", live_lot)
+    t = live.SaleTracker()
+    t.feed(live_lot, now=0)
+    missed, _ = t.feed(live.parse_sale(panel("bidding", "£1.00", "00:40", lot="#079",
+                                             button="Bid £2.00")), now=10)
+    check(len(missed) == 1 and missed[0]["outcome"] == "sold" and missed[0]["price"] == 15.0
+          and missed[0]["winner"] == "crharri96",
+          ("end missed but someone was winning: sold at the last price", missed))
 
     # Seen sold: the price is the one on the sold screen, once.
     t = live.SaleTracker()

@@ -1177,7 +1177,8 @@ compare. On eBay Live a sold lot ends with **Sold out** and the winner by a
 trophy; one nobody bid on ends with **Auction ended** and no winner (its price
 is only the starting price), and is recorded as "unsold". If the end is
 missed (the next lot appears first), the last price seen is kept: "sold …
-last price seen" if someone was leading, otherwise "ended at £…?", as it may
+last price seen" if someone was leading ("crharri96 is winning" while the
+bidding was on), otherwise "ended at £…?", as it may
 not have sold. ⏸ pauses both frames; the sale box opens with the overlay
 if it was open last time. Each read is one short request, like reading a
 card.

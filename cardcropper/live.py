@@ -1331,14 +1331,15 @@ Reply with JSON only, no prose:
 {"visible": true|false,
  "lot": "<lot number as shown, e.g. #007; empty if none>",
  "title": "<the lot's title as shown, e.g. Card on Screen>",
- "price": "<the current or final price as shown, with its currency, e.g. £7.00; empty if none>",
+ "price": "<the current or final price shown under the title, with its currency, e.g. £15.00 — not the next bid on the Bid button; empty if none>",
  "postage": "<postage as shown, e.g. £2.90; empty if none>",
  "timer": "<the countdown as shown, e.g. 00:03; empty if none>",
  "state": "bidding|sold|unsold|waiting|none",
- "winner": "<the buyer's name shown beside a trophy (the winner, or the leading bidder while bidding), else empty>",
+ "winner": "<the buyer's name: the leading bidder while bidding (eBay Live: \"crharri96 is winning\" → crharri96), or the winner by a trophy once it has ended; else empty>",
  "button": "<the text on the panel's main button, e.g. Bid £7.00, Sold out, Auction ended>"}
 
-state: "bidding" while the lot is open (a timer running, a Bid button);
+state: "bidding" while the lot is open (a timer running, a Bid button — even at 00:00
+while the button still says Bid);
 "sold" once it shows as sold or won — on eBay Live the button says "Sold out" and
 the winner's name is shown beside a trophy; "unsold" if it ended with nobody
 winning — on eBay Live the button says "Auction ended" and there is no winner,
