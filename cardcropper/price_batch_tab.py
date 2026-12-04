@@ -203,7 +203,9 @@ class PriceBatchTab(ttk.Frame):
                         "select several (Shift/Ctrl, Ctrl+A) for the Selected ▾ edits.")
         pane.add(left, weight=3)
 
-        right = ttk.Frame(pane, padding=(12, 0, 0, 0))
+        # The card panel scrolls: on a laptop screen the pictures, buttons and
+        # sales list are taller than the window, and the sales would be cut off.
+        right_outer, right = ui.scroll_panel(pane, padding=(12, 0, 8, 0))
         right.columnconfigure(0, weight=1)
         right.rowconfigure(6, weight=1)
         self.head = ttk.Label(right, style="Heading.TLabel", wraplength=380, justify="left",
@@ -299,7 +301,8 @@ class PriceBatchTab(ttk.Frame):
         self.search_lbl = ttk.Label(right, style="Small.TLabel", wraplength=380, justify="left",
                                     text="")
         self.search_lbl.grid(row=8, column=0, sticky="w", pady=(8, 0))
-        pane.add(right, weight=2)
+        right_outer.refit()
+        pane.add(right_outer, weight=2)
 
         def place(_e=None):
             if pane.winfo_width() > 900 and not getattr(pane, "_placed", False):

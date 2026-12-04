@@ -602,6 +602,78 @@ def tree(parent, columns, height=10, selectmode="browse", stripes=True):
     return wrap, tv
 
 
+def scroll_panel(parent, padding=0):
+    """
+    A panel that scrolls up and down when its content is taller than the room
+    it is given — a short laptop screen — and otherwise fills that room, so a
+    row given weight inside it still grows on a big screen. Returns
+    (outer, inner): place `outer`, build into `inner`. The wheel scrolls the
+    panel anywhere over it except over a table, which keeps its own wheel.
+    """
+    outer = ttk.Frame(parent)
+    outer.columnconfigure(0, weight=1)
+    outer.rowconfigure(0, weight=1)
+    canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0, background=C["bg"],
+                       width=1, height=1)
+    canvas.grid(row=0, column=0, sticky="nsew")
+    sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=sb.set)
+    inner = ttk.Frame(canvas, padding=padding)
+    win = canvas.create_window(0, 0, anchor="nw", window=inner)
+    state = {"pending": False}
+
+    def fit():
+        state["pending"] = False
+        try:
+            need, have = inner.winfo_reqheight(), canvas.winfo_height()
+            width = canvas.winfo_width()
+        except tk.TclError:
+            return
+        if have <= 1:
+            return
+        height = max(need, have)
+        canvas.itemconfigure(win, width=width, height=height)
+        canvas.configure(scrollregion=(0, 0, width, height))
+        if need > have:
+            sb.grid(row=0, column=1, sticky="ns")
+        else:
+            sb.grid_remove()
+            canvas.yview_moveto(0)
+
+    def later(_e=None):
+        if not state["pending"]:
+            state["pending"] = True
+            outer.after_idle(fit)
+
+    canvas.bind("<Configure>", later, add="+")
+    inner.bind("<Configure>", later, add="+")
+
+    def wheel(e):
+        w = e.widget
+        if not str(w).startswith(str(outer)) or isinstance(w, ttk.Treeview):
+            return None
+        if inner.winfo_reqheight() <= canvas.winfo_height():
+            return None
+        if e.num == 4 or getattr(e, "delta", 0) > 0:
+            step = -1
+        else:
+            step = 1
+        if sys.platform == "darwin" or e.num in (4, 5):
+            canvas.yview_scroll(step, "units")
+        else:
+            canvas.yview_scroll(step * max(1, abs(e.delta) // 120) * 3, "units")
+        return "break"
+    for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        outer.bind_all(seq, wheel, add="+")
+
+    def watch(widget):
+        """Refit when anything inside changes size (a label rewraps, say)."""
+        for w in walk(widget):
+            w.bind("<Configure>", later, add="+")
+    outer.refit = lambda: (watch(inner), later())
+    return outer, inner
+
+
 def _sort_key(v):
     s = str(v).replace("£", "").replace("$", "").replace("€", "").replace(",", "").strip()
     try:
