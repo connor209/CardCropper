@@ -81,6 +81,21 @@ jobs:
           Remove-Item -Recurse -Force staging/extension/test -ErrorAction Ignore
           Compress-Archive -Path staging/* -DestinationPath CardCropper-python.zip -Force
 
+      # Run the launcher itself, as a double-click would, up to the point it
+      # would open the window: it must find a Python with Tk, install what it
+      # needs, and pick the windowed interpreter beside it.
+      - name: Check the launcher finds Python
+        shell: cmd
+        run: |
+          cd staging
+          set CARDCROPPER_DRYRUN=1
+          call CardCropper.bat > launcher.txt 2>&1
+          set RC=%ERRORLEVEL%
+          type launcher.txt
+          if not "%RC%"=="0" exit /b 1
+          findstr /c:"pythonw.exe" launcher.txt || exit /b 1
+          del launcher.txt
+
       - uses: actions/upload-artifact@v4
         with:
           name: CardCropper-python

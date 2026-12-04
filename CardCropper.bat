@@ -12,17 +12,17 @@ rem open the window.
 
 cd /d "%~dp0"
 
-rem The console interpreter, for the checks and the one-off install.
-rem Each fallback is a block, not a one-liner. `if not defined X cmd && set`
-rem looks equivalent and is not: the && binds to the IF statement's exit code,
-rem so when X is already defined the set still runs and overwrites it.
+rem The interpreter. A machine often has more than one Python - py's newest,
+rem one on PATH, a Store copy - and the first found may have been installed
+rem without Tk, which the window needs. So try each and keep the first that
+rem can import tkinter; remember any that runs at all, to name it if none can.
 set "CONSOLE="
-where py >nul 2>&1 && set "CONSOLE=py -3"
-if not defined CONSOLE (
-    where python >nul 2>&1 && set "CONSOLE=python"
+set "ANYPY="
+for %%P in ("py -3" "python" "py -3.13" "py -3.12" "py -3.11" "py -3.10" "py -3.14" "py -3.9") do (
+    if not defined CONSOLE call :try %%P
 )
 
-if not defined CONSOLE (
+if not defined CONSOLE if not defined ANYPY (
     echo.
     echo   Python is not installed, or is not on PATH.
     echo.
@@ -35,29 +35,31 @@ if not defined CONSOLE (
     exit /b 1
 )
 
-rem The windowed interpreter, so no console sits behind the app.
-set "LAUNCH="
-where pyw >nul 2>&1 && set "LAUNCH=pyw -3"
-if not defined LAUNCH (
-    where pythonw >nul 2>&1 && set "LAUNCH=pythonw"
-)
-if not defined LAUNCH set "LAUNCH=%CONSOLE%"
-
-rem Tk is checked separately and early. It is an option in the Python
-rem installer that people untick, and without it the app fails on import with
-rem no window to show the error in — which looks exactly like nothing
-rem happening, the very symptom this launcher exists to avoid.
-%CONSOLE% -c "import tkinter" >nul 2>&1
-if errorlevel 1 (
+rem Tk is an option in the Python installer that people untick, and without it
+rem the app fails on import with no window to show the error in - which looks
+rem exactly like nothing happening, the very symptom this launcher exists to
+rem avoid. Say which Python was found, and where, so the right one is fixed.
+if not defined CONSOLE (
     echo.
-    echo   This Python was installed without Tk, so the window cannot open.
+    echo   No Python on this computer has Tk, so the window cannot open.
+    echo   Found:
+    %ANYPY% -c "import sys; print('    Python', sys.version.split()[0], 'at', sys.executable)"
     echo.
-    echo   Re-run the Python installer, choose Modify, and enable
-    echo   "tcl/tk and IDLE".
+    echo   Fix: open Settings - Apps - Installed apps, find that Python,
+    echo   choose Modify, and tick "tcl/tk and IDLE". Or install Python
+    echo   afresh from https://www.python.org/downloads/windows/ with
+    echo   "tcl/tk and IDLE" ticked, then run this file again.
     echo.
     pause
     exit /b 1
 )
+
+rem The windowed interpreter beside the chosen one, so no console sits behind
+rem the app. Falls back to the console interpreter if there is none.
+set "LAUNCH="
+for /f "usebackq delims=" %%W in (`%CONSOLE% -c "import os, sys; print(os.path.join(os.path.dirname(sys.executable), 'pythonw.exe'))"`) do set "LAUNCH=%%W"
+if defined LAUNCH if not exist "%LAUNCH%" set "LAUNCH="
+if defined LAUNCH (set LAUNCH="%LAUNCH%") else (set "LAUNCH=%CONSOLE%")
 
 %CONSOLE% -c "import PIL, numpy" >nul 2>&1
 if errorlevel 1 (
@@ -74,4 +76,19 @@ if errorlevel 1 (
     )
 )
 
+rem The build checks the launcher picks an interpreter without opening the app.
+if defined CARDCROPPER_DRYRUN (
+    echo CONSOLE=%CONSOLE%
+    echo LAUNCH=%LAUNCH%
+    exit /b 0
+)
+
 start "CardCropper" %LAUNCH% -m cardcropper
+exit /b 0
+
+rem One candidate interpreter: does it run, and does it have Tk?
+:try
+%~1 -c "pass" >nul 2>&1 || exit /b 0
+if not defined ANYPY set "ANYPY=%~1"
+%~1 -c "import tkinter; tkinter.Tcl()" >nul 2>&1 && set "CONSOLE=%~1"
+exit /b 0
