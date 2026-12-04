@@ -740,7 +740,9 @@ def price_batch_checks(work):
         root.update()
         check(tab.focus_sku == "KP3" and tab.tv.selection() == ("KP3",),
               f"did not move on to the next card to check: {tab.focus_sku}")
-        check(root.focus_get() is tab.price_entry, "price box not ready to type in")
+        # focus_lastfor: the widget that has, or will have, the window's focus — the
+        # build machine's window is never in front, so focus_get would be None.
+        check(root.focus_lastfor() is tab.price_entry, "price box not ready to type in")
         # With nothing else to check it stays put, and says so.
         tab.price_var.set("3.00")
         tab.set_price()
