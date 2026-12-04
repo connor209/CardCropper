@@ -674,6 +674,41 @@ def scroll_panel(parent, padding=0):
     return outer, inner
 
 
+def flow_row(frame, gap=4, vgap=4):
+    """
+    Lay `frame`'s children left to right, wrapping onto another line when the
+    frame is too narrow for them all — a button row that never runs off the
+    edge of a narrow panel. Place `frame` with sticky "ew" so it knows its width.
+    """
+    last = {"key": None}
+
+    def lay(_e=None):
+        width = frame.winfo_width()
+        kids = [w for w in frame.winfo_children() if w.winfo_manager() in ("grid", "")]
+        if width <= 1 or not kids:
+            return
+        spots, row, col, x = [], 0, 0, 0
+        for w in kids:
+            need = w.winfo_reqwidth()
+            if col and x + need > width:
+                row, col, x = row + 1, 0, 0
+            spots.append((w, row, col))
+            x += need + gap
+            col += 1
+        key = tuple((str(w), r_, c_) for w, r_, c_ in spots)
+        if key == last["key"]:
+            return
+        last["key"] = key
+        for w in kids:
+            w.grid_forget()
+        for w, r_, c_ in spots:
+            w.grid(row=r_, column=c_, padx=(0, gap), pady=(0 if r_ == 0 else vgap, 0),
+                   sticky="w")
+    frame.bind("<Configure>", lay, add="+")
+    frame.after_idle(lay)
+    return frame
+
+
 def _sort_key(v):
     s = str(v).replace("£", "").replace("$", "").replace("€", "").replace(",", "").strip()
     try:

@@ -735,6 +735,19 @@ def price_batch_checks(work):
         tab.use_picks()
         check(tab._row("KP2")["price"] == 1249 and house_batch.status(tab._row("KP2")) == "checked",
               "use this price")
+        # "Then next to check": KP2 is dealt with, so the failed lookup is next,
+        # its price box ready to type in.
+        root.update()
+        check(tab.focus_sku == "KP3" and tab.tv.selection() == ("KP3",),
+              f"did not move on to the next card to check: {tab.focus_sku}")
+        check(root.focus_get() is tab.price_entry, "price box not ready to type in")
+        # With nothing else to check it stays put, and says so.
+        tab.price_var.set("3.00")
+        tab.set_price()
+        check(tab.focus_sku == "KP3" and "Nothing left" in tab.state_lbl.cget("text"),
+              f"moved with nothing to check: {tab.focus_sku}")
+        tab.price_var.set("")
+        tab.set_price()
 
         # A bulk edit only on the selected rows on screen.
         tab.find_var.set("card1")
