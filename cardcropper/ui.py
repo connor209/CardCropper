@@ -602,6 +602,113 @@ def tree(parent, columns, height=10, selectmode="browse", stripes=True):
     return wrap, tv
 
 
+def scroll_panel(parent, padding=0):
+    """
+    A panel that scrolls up and down when its content is taller than the room
+    it is given — a short laptop screen — and otherwise fills that room, so a
+    row given weight inside it still grows on a big screen. Returns
+    (outer, inner): place `outer`, build into `inner`. The wheel scrolls the
+    panel anywhere over it except over a table, which keeps its own wheel.
+    """
+    outer = ttk.Frame(parent)
+    outer.columnconfigure(0, weight=1)
+    outer.rowconfigure(0, weight=1)
+    canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0, background=C["bg"],
+                       width=1, height=1)
+    canvas.grid(row=0, column=0, sticky="nsew")
+    sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=sb.set)
+    inner = ttk.Frame(canvas, padding=padding)
+    win = canvas.create_window(0, 0, anchor="nw", window=inner)
+    state = {"pending": False}
+
+    def fit():
+        state["pending"] = False
+        try:
+            need, have = inner.winfo_reqheight(), canvas.winfo_height()
+            width = canvas.winfo_width()
+        except tk.TclError:
+            return
+        if have <= 1:
+            return
+        height = max(need, have)
+        canvas.itemconfigure(win, width=width, height=height)
+        canvas.configure(scrollregion=(0, 0, width, height))
+        if need > have:
+            sb.grid(row=0, column=1, sticky="ns")
+        else:
+            sb.grid_remove()
+            canvas.yview_moveto(0)
+
+    def later(_e=None):
+        if not state["pending"]:
+            state["pending"] = True
+            outer.after_idle(fit)
+
+    canvas.bind("<Configure>", later, add="+")
+    inner.bind("<Configure>", later, add="+")
+
+    def wheel(e):
+        w = e.widget
+        if not str(w).startswith(str(outer)) or isinstance(w, ttk.Treeview):
+            return None
+        if inner.winfo_reqheight() <= canvas.winfo_height():
+            return None
+        if e.num == 4 or getattr(e, "delta", 0) > 0:
+            step = -1
+        else:
+            step = 1
+        if sys.platform == "darwin" or e.num in (4, 5):
+            canvas.yview_scroll(step, "units")
+        else:
+            canvas.yview_scroll(step * max(1, abs(e.delta) // 120) * 3, "units")
+        return "break"
+    for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        outer.bind_all(seq, wheel, add="+")
+
+    def watch(widget):
+        """Refit when anything inside changes size (a label rewraps, say)."""
+        for w in walk(widget):
+            w.bind("<Configure>", later, add="+")
+    outer.refit = lambda: (watch(inner), later())
+    return outer, inner
+
+
+def flow_row(frame, gap=4, vgap=4):
+    """
+    Lay `frame`'s children left to right, wrapping onto another line when the
+    frame is too narrow for them all — a button row that never runs off the
+    edge of a narrow panel. Place `frame` with sticky "ew" so it knows its width.
+    """
+    last = {"key": None}
+
+    def lay(_e=None):
+        width = frame.winfo_width()
+        kids = [w for w in frame.winfo_children() if w.winfo_manager() in ("grid", "")]
+        if width <= 1 or not kids:
+            return
+        spots, row, col, x = [], 0, 0, 0
+        for w in kids:
+            need = w.winfo_reqwidth()
+            if col and x + need > width:
+                row, col, x = row + 1, 0, 0
+            spots.append((w, row, col))
+            x += need + gap
+            col += 1
+        key = tuple((str(w), r_, c_) for w, r_, c_ in spots)
+        if key == last["key"]:
+            return
+        last["key"] = key
+        for w in kids:
+            w.grid_forget()
+        for w, r_, c_ in spots:
+            w.grid(row=r_, column=c_, padx=(0, gap), pady=(0 if r_ == 0 else vgap, 0),
+                   sticky="w")
+    frame.bind("<Configure>", lay, add="+")
+    frame.after_idle(lay)
+    return frame
+
+
 def _sort_key(v):
     s = str(v).replace("£", "").replace("$", "").replace("€", "").replace(",", "").strip()
     try:

@@ -128,7 +128,7 @@ class PriceBatchTab(ttk.Frame):
         # -- which sales count, progress ----------------------------------
         opts = ttk.Frame(self)
         opts.grid(row=1, column=0, sticky="ew", pady=(8, 0))
-        opts.columnconfigure(3, weight=1)
+        opts.columnconfigure(4, weight=1)
         self.any_lang = tk.BooleanVar()
         self.overseas = tk.BooleanVar()
         c = ttk.Checkbutton(opts, text="Count every language", variable=self.any_lang,
@@ -142,10 +142,20 @@ class PriceBatchTab(ttk.Frame):
         c.grid(row=0, column=1, sticky="w", padx=(12, 0))
         ui.tip(c, "Put back sales left out only for the seller's country. Postage is capped in "
                   "the total either way.")
+        self.auto_next = tk.BooleanVar(
+            value=folders.load_settings().get("price_batch_auto_next", True))
+        c = ttk.Checkbutton(opts, text="Then next to check", variable=self.auto_next,
+                            command=lambda: folders.save_settings(
+                                price_batch_auto_next=bool(self.auto_next.get())))
+        c.grid(row=0, column=2, sticky="w", padx=(12, 0))
+        ui.tip(c, "Once you set a price, use sold comps, tick ✓ Checked or use your picks, "
+                  "move straight on to the next card that still needs you (Not priced, Check "
+                  "first, Needs a price, Under £0.99, Lookup failed), with its price box ready "
+                  "to type in.")
         self.progress = ttk.Progressbar(opts, mode="determinate", length=160)
-        self.progress.grid(row=0, column=2, padx=(16, 8))
+        self.progress.grid(row=0, column=3, padx=(16, 8))
         self.state_lbl = ttk.Label(opts, style="Muted.TLabel", text="")
-        self.state_lbl.grid(row=0, column=3, sticky="w")
+        self.state_lbl.grid(row=0, column=4, sticky="w")
 
         self.summary = ttk.Label(self, style="Heading.TLabel", text="Pick a batch")
         self.summary.grid(row=2, column=0, sticky="w", pady=(8, 2))
@@ -203,7 +213,9 @@ class PriceBatchTab(ttk.Frame):
                         "select several (Shift/Ctrl, Ctrl+A) for the Selected ▾ edits.")
         pane.add(left, weight=3)
 
-        right = ttk.Frame(pane, padding=(12, 0, 0, 0))
+        # The card panel scrolls: on a laptop screen the pictures, buttons and
+        # sales list are taller than the window, and the sales would be cut off.
+        right_outer, right = ui.scroll_panel(pane, padding=(12, 0, 8, 0))
         right.columnconfigure(0, weight=1)
         right.rowconfigure(6, weight=1)
         self.head = ttk.Label(right, style="Heading.TLabel", wraplength=380, justify="left",
@@ -236,10 +248,13 @@ class PriceBatchTab(ttk.Frame):
 
         prow = ttk.Frame(right)
         prow.grid(row=3, column=0, sticky="ew")
-        ttk.Label(prow, text="Your price £").grid(row=0, column=0)
+        pbox = ttk.Frame(prow)
+        pbox.grid(row=0, column=0)
+        ttk.Label(pbox, text="Your price £").grid(row=0, column=0)
         self.price_var = tk.StringVar()
-        pe = ttk.Entry(prow, textvariable=self.price_var, width=8)
-        pe.grid(row=0, column=1, padx=(4, 6))
+        pe = ttk.Entry(pbox, textvariable=self.price_var, width=8)
+        pe.grid(row=0, column=1, padx=(4, 2))
+        self.price_entry = pe
         pe.bind("<Return>", lambda _e: self.set_price())
         ui.tip(pe, "Type a price and press Enter. A price you typed is never overwritten by a "
                    "new pricing run.")
@@ -250,10 +265,11 @@ class PriceBatchTab(ttk.Frame):
                 ("✓ Checked", self.toggle_checked,
                  "You have looked at this check-first price and it stands. Cleared by new sales."))):
             b = ttk.Button(prow, text=text, command=cmd)
-            b.grid(row=0, column=2 + i, padx=(0, 4))
+            b.grid(row=0, column=1 + i, padx=(0, 4))
             ui.tip(b, tiptext)
+        ui.flow_row(prow)
         vrow = ttk.Frame(right)
-        vrow.grid(row=4, column=0, sticky="w", pady=(6, 0))
+        vrow.grid(row=4, column=0, sticky="ew", pady=(6, 0))
         for i, (text, cmd, tiptext) in enumerate((
                 ("👍", lambda: self.vote("up"), "This price is right — told to Comp Finder as "
                                                "evidence for future rule changes. It moves no price."),
@@ -268,6 +284,7 @@ class PriceBatchTab(ttk.Frame):
                            style="Ghost.TButton" if i < 2 else "TButton")
             b.grid(row=0, column=i, padx=(0, 4))
             ui.tip(b, tiptext)
+        ui.flow_row(vrow)
 
         self.sales_head = ttk.Label(right, style="Muted.TLabel", text="", wraplength=380,
                                     justify="left")
@@ -285,7 +302,7 @@ class PriceBatchTab(ttk.Frame):
                            "Double-click (or Space) to tick or untick a sale as this card — the "
                            "figure is worked again by Comp Finder's house rules.")
         srow = ttk.Frame(right)
-        srow.grid(row=7, column=0, sticky="w", pady=(6, 0))
+        srow.grid(row=7, column=0, sticky="ew", pady=(6, 0))
         for i, (text, cmd, tiptext) in enumerate((
                 ("Tick / untick", self.toggle_pick, "Count this sale as the card, or not."),
                 ("Use this price", self.use_picks,
@@ -296,10 +313,12 @@ class PriceBatchTab(ttk.Frame):
                            style="Accent.TButton" if i == 1 else "TButton")
             b.grid(row=0, column=i, padx=(0, 4))
             ui.tip(b, tiptext)
+        ui.flow_row(srow)
         self.search_lbl = ttk.Label(right, style="Small.TLabel", wraplength=380, justify="left",
                                     text="")
         self.search_lbl.grid(row=8, column=0, sticky="w", pady=(8, 0))
-        pane.add(right, weight=2)
+        right_outer.refit()
+        pane.add(right_outer, weight=2)
 
         def place(_e=None):
             if pane.winfo_width() > 900 and not getattr(pane, "_placed", False):
@@ -733,15 +752,55 @@ class PriceBatchTab(ttk.Frame):
             messagebox.showinfo("Your price", f"{text!r} is not a price.", parent=self)
             return
         self._change(hb.set_price(self.batch, r["sku"], p))
+        self._next_to_check(r["sku"])
 
     def use_comps(self):
         if self.focus_sku:
-            self._change(hb.bulk(self.batch, [self.focus_sku], "comps"))
+            sku = self.focus_sku
+            self._change(hb.bulk(self.batch, [sku], "comps"))
+            self._next_to_check(sku)
 
     def toggle_checked(self):
         r = self._row(self.focus_sku)
         if r:
-            self._change(hb.mark_checked(self.batch, [r["sku"]], not r.get("checked_at")))
+            checking = not r.get("checked_at")
+            self._change(hb.mark_checked(self.batch, [r["sku"]], checking))
+            if checking:
+                self._next_to_check(r["sku"])
+
+    #: Statuses that still need you — what "Then next to check" moves on to.
+    TO_CHECK = {"unpriced", "thin", "needsprice", "toolow", "failed"}
+
+    def _next_to_check(self, sku):
+        """
+        `sku` has just been dealt with: if it no longer needs you, select the
+        next card shown below it that does (wrapping round to the top), with
+        its price box ready to type in. A card that still needs you stays.
+        """
+        if not self.auto_next.get() or not self.batch:
+            return
+        r = self._row(sku)
+        if r is None or hb.status(r) in self.TO_CHECK:
+            return
+        order = [x["sku"] for x in self.shown]
+        start = order.index(sku) + 1 if sku in order else 0
+        for nxt in order[start:] + order[:start]:
+            if nxt != sku and hb.status(self._row(nxt)) in self.TO_CHECK:
+                break
+        else:
+            self.state_lbl.configure(text="Nothing left to check in this view.")
+            return
+        self.focus_sku = nxt
+        self.tv.selection_set(nxt)
+        self.tv.focus(nxt)
+        self.tv.see(nxt)
+        self._show_card()
+
+        def ready():    # after the table's own select event has filled the card in
+            self.price_entry.focus_set()
+            self.price_entry.select_range(0, "end")
+            self.price_entry.icursor("end")
+        self.after_idle(ready)
 
     # ------------------------------------------------------------ pictures
 
@@ -852,7 +911,9 @@ class PriceBatchTab(ttk.Frame):
 
     def use_picks(self):
         if self.focus_sku:
-            self._change(hb.use_picks_price(self.batch, self.focus_sku))
+            sku = self.focus_sku
+            self._change(hb.use_picks_price(self.batch, sku))
+            self._next_to_check(sku)
 
     def _ebay(self):
         r = self._row(self.focus_sku)
