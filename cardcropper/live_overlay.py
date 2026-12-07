@@ -62,9 +62,14 @@ class ResultPanel:
 
     IMG = (104, 145)
 
-    def __init__(self, master, on_more=None):
+    CHIPS_PER_ROW = 4
+
+    def __init__(self, master, on_more=None, on_modify=None, modifiers=lambda: live.MODIFIERS):
         self.on_more = on_more
+        self.on_modify = on_modify      # (res, [words]) a modifier was pressed
+        self.modifiers = modifiers      # () -> the words offered
         self.result = None
+        self.chip_labels = {}
         self._photos = []
         w = self.win = tk.Toplevel(master)
         w.withdraw()
@@ -89,6 +94,9 @@ class ResultPanel:
                              justify="left", wraplength=PANEL_W - 24,
                              font=(font, 11, "bold"))
         self.name.pack(fill="x", pady=(6, 0))
+        # Modifiers: what cannot be seen through a stream, added by hand.
+        self.chips = tk.Frame(body, bg=ui.C["surface"])
+        self.chips.pack(fill="x", pady=(4, 0))
         self.price = tk.Label(body, bg=ui.C["surface"], fg=ui.C["accent"], anchor="w",
                               justify="left", wraplength=PANEL_W - 24, font=(font, 13, "bold"))
         self.price.pack(fill="x", pady=(2, 0))
@@ -122,7 +130,41 @@ class ResultPanel:
         self.lines.configure(text=text)
         for c in self.findings.winfo_children():
             c.destroy()
+        self._chips(None)
         self.win.deiconify()
+
+    def _chips(self, res):
+        """The modifier buttons for a read card (none while nothing is read)."""
+        for c in self.chips.winfo_children():
+            c.destroy()
+        self.chip_labels = {}
+        if res is None or self.on_modify is None or res.status in ("error", "no card"):
+            return
+        on = {m.casefold() for m in res.modifiers}
+        words = list(dict.fromkeys(list(self.modifiers()) +
+                                   [m for m in res.modifiers]))   # one typed elsewhere too
+        for n, word in enumerate(words):
+            sel = word.casefold() in on
+            lbl = tk.Label(self.chips, text=("✓ " if sel else "") + word, cursor="hand2",
+                           bg=ui.C["accent"] if sel else ui.C["border"],
+                           fg="#ffffff" if sel else ui.C["text"], padx=6, pady=1,
+                           font=(self.font, 8, "bold" if sel else "normal"))
+            lbl.grid(row=n // self.CHIPS_PER_ROW, column=n % self.CHIPS_PER_ROW, sticky="w",
+                     padx=(0, 4), pady=(0, 3))
+            lbl.bind("<Button-1>", lambda _e, w=word: self._press(w))
+            self.chip_labels[word] = lbl
+        ui.tip(self.chips, "Add what the stream cannot show — the price and the eBay "
+                           "searches are looked up again with it.")
+
+    def _press(self, word):
+        res = self.result
+        if res is None or self.on_modify is None:
+            return
+        mods = live.toggle_modifier(res.modifiers, word)
+        res.modifiers = mods            # shown at once; priced on the overlay's thread
+        self._chips(res)
+        self.price.configure(text="Looking it up again…", fg=ui.C["muted"])
+        self.on_modify(res, mods)
 
     def _pic(self, label, im):
         if im is None:
@@ -155,6 +197,8 @@ class ResultPanel:
             extra = list(res.lines)
             if r.get("printing") and r["printing"] != "unknown":
                 extra.insert(0, f"Read as: {r['printing']}")
+            if res.modifiers:
+                extra.insert(0, f"Searched as: {res.title}")
             extra.append(f"{res.seconds:.1f}s · {res.when}"
                          + (f" · picture match {res.score:.2f}" if res.score is not None
                             else ""))
@@ -170,6 +214,7 @@ class ResultPanel:
                      + str(f), bg=ui.C["surface"], anchor="w", justify="left",
                      fg=colours.get(getattr(f, "level", "note"), ui.C["muted"]),
                      wraplength=PANEL_W - 24, font=(self.font, 9)).pack(fill="x")
+        self._chips(res)
         self.ebay.configure(state="normal" if res.ebay_url else "disabled")
         self.more.configure(state="normal" if self.on_more and res.status not in
                             ("error", "no card") else "disabled")
@@ -210,7 +255,8 @@ class LiveOverlay:
                  on_more=None, geometry=None, runner=None, grabber=None,
                  snapshots=lambda: True, uk=lambda: False, on_update=None, uk_price=None,
                  track=lambda: True, on_sale=None, sale_reader=None, sale_geometry=None,
-                 sale_open=False, on_sale_box=None):
+                 sale_open=False, on_sale_box=None, modifiers=lambda: live.MODIFIERS,
+                 modify=None):
         self.master = master
         self.game = game
         self.on_result = on_result
@@ -230,6 +276,9 @@ class LiveOverlay:
         self.sale_geometry = sale_geometry
         self.on_sale_box = on_sale_box  # (open, geometry) the sale box opened / shut
         self.sale_box = None
+        self.modify = modify or live.apply_modifiers    # (res, mods) re-search with them
+        self.mod_queue = queue.Queue()
+        self.mod_thread = None
         self.detector = live.StillDetector()
         from . import live_detect
         self.tracker = live_detect.CardTracker() if live_detect.available() else None
@@ -305,7 +354,8 @@ class LiveOverlay:
         ui.tip(self.grip, "Drag to resize the frame.")
         w.bind("<Configure>", lambda _e: self._place_panel(), add="+")
 
-        self.panel = ResultPanel(master, on_more=on_more)
+        self.panel = ResultPanel(master, on_more=on_more, on_modify=self._modify,
+                                 modifiers=modifiers)
         w.update_idletasks()
         self.scale = measure_scale(master) if grabber is None else 1.0
         self._place_panel()
@@ -494,6 +544,11 @@ class LiveOverlay:
         try:
             while True:
                 kind, res = self.events.get_nowait()
+                if kind == "modified":
+                    self.panel.update_uk(res)
+                    if self.on_update:
+                        self.on_update(res)
+                    continue
                 if kind == "uk":
                     self.panel.update_uk(res)
                     if self.on_update:
@@ -531,6 +586,11 @@ class LiveOverlay:
                 res.uk = dict(self.uk_cache[key])
             else:
                 self.uk_price(res)
+                if live.uk_title(res) != key:
+                    # A modifier changed the search while this one was out: the
+                    # new search is queued behind it, and this answer is stale.
+                    res.uk = {"pending": True}
+                    continue
                 if not res.uk.get("error"):
                     self.uk_cache[key] = dict(res.uk)
             try:
@@ -538,6 +598,40 @@ class LiveOverlay:
             except OSError:
                 pass
             self.events.put(("uk", res))
+
+    def _modify(self, res, mods):
+        """A modifier pressed on the panel: search again with it, on its own thread."""
+        self.mod_queue.put((res, list(mods)))
+        if self.mod_thread is None or not self.mod_thread.is_alive():
+            self.mod_thread = threading.Thread(target=self._mod_work, daemon=True)
+            self.mod_thread.start()
+
+    def _mod_work(self):
+        while not self.closed:
+            try:
+                res, mods = self.mod_queue.get(timeout=1)
+            except queue.Empty:
+                return
+            if res.modifiers != mods:
+                continue                # pressed again since: only the latest counts
+            try:
+                self.modify(res, mods)
+            except Exception as exc:                        # noqa: BLE001
+                res.findings.insert(0, live._finding(f"Could not look it up again: {exc}",
+                                                     "warn"))
+            if res.modifiers != mods:
+                continue
+            want_uk = self.uk() and res.title and res.status in ("ok", "check", "not found")
+            if want_uk:
+                cached = self.uk_cache.get(live.uk_title(res))
+                res.uk = dict(cached) if cached else {"pending": True}
+            try:
+                live.write_result(res)
+            except OSError:
+                pass
+            self.events.put(("modified", res))
+            if want_uk and not cached:
+                self._queue_uk(res)
 
     def look_now(self):
         """Read whatever is in the frame now, still or not."""

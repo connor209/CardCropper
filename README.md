@@ -1164,6 +1164,18 @@ Every card read is listed on the page (newest first) and appended to
 price and an eBay sold link. Rest the pointer on a row to pop out the card as
 it was captured beside the catalogue picture picked for it.
 
+**Modifiers, for what the stream cannot show.** Under each card read, the
+panel beside the frame has a row of buttons — **Reverse Holo**, **Holo**,
+**1st Edition**, **Shadowless**, **Stamped**, **Promo**, **Error**. Press one
+when the seller says what it is, and the card is looked up again with it: a
+printing (reverse holo, 1st edition…) replaces the one read off the card and
+changes the reference price, as Cardmarket prices them apart; any other word
+(stamped, promo…) is added to the eBay title, so the eBay link and the eBay UK
+sold price search for that — the reference price stays the plain card's, and
+it says so. Press it again to take it off. Reverse Holo and Holo do not go
+together. **Modifiers…** on the page changes the list (any word works). The
+list shows the modifiers in the *Read as* column, and Review… keeps them.
+
 **What it actually sold for.** **£** on the frame's bar opens a second,
 purple frame, the *sale box*: lay it over the stream's auction panel (lot
 number, price, countdown — on eBay Live the box with "#007 · £7.00 · 00:03").

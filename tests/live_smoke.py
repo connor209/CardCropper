@@ -108,6 +108,42 @@ def fake_price(card, get=None, printing=()):
             "sure": True, "approx": False, "created": "2026-12-02"}
 
 
+def modifier_checks():
+    t = live.toggle_modifier
+    check(t([], "Reverse Holo") == ["Reverse Holo"], "on")
+    check(t(["Reverse Holo"], "Reverse Holo") == [], "off again")
+    check(t(["Reverse Holo", "Stamped"], "Holo") == ["Stamped", "Holo"],
+          ("holo and reverse holo do not go together", t(["Reverse Holo", "Stamped"], "Holo")))
+    pika = synthetic(1)
+    res = live.lookup(pika_reading(), pika, get=FakeGet(), load_image=lambda url: pika,
+                      price_for=fake_price)
+    plain_title, plain_head = res.title, res.headline
+    asked = []
+
+    def price(card, get=None, printing=()):
+        asked.append(set(printing))
+        return {"prices": [("Trend", 30.0 if "reverse" in printing else 14.44)],
+                "variant": [], "sure": True, "approx": False, "created": "2026-12-02"}
+
+    res.uk = {"n": 3, "price": 9.0}
+    live.apply_modifiers(res, ["Reverse Holo", "Stamped"], get=FakeGet(), price_for=price)
+    check("Reverse Holo" in res.title and "Stamped" in res.title, res.title)
+    check(asked[-1] == {"reverse", "stamped"}, ("priced as that printing", asked))
+    check(res.headline != plain_head and "30" in res.headline, res.headline)
+    check("Stamped" in urllib.parse.unquote_plus(res.ebay_url), res.ebay_url)
+    check(res.uk == {}, "the old title's UK price is dropped")
+    check(any("Stamped: the reference prices are for the plain card" in str(f)
+              for f in res.findings), [str(f) for f in res.findings])
+    check(not any(str(f).startswith("Comes as") for f in res.findings),
+          "a chosen printing answers 'which printing is it?'")
+    n = len(res.findings)
+    live.apply_modifiers(res, [], get=FakeGet(), price_for=price)
+    check(any(str(f).startswith("Comes as") for f in res.findings), "and the question is back")
+    check(res.title == plain_title and res.modifiers == [], ("back as it was", res.title))
+    check(len(res.findings) == n, ("its note goes, the question returns", len(res.findings), n))
+    check("modifiers" in live.snapshot_data(res), "kept for review")
+
+
 def lookup_checks():
     pika = synthetic(1)
     get = FakeGet()
@@ -846,6 +882,31 @@ def window_checks(work):
         check(updated and all(r.uk.get("price") == 11.0 for r in got), "UK price on both")
         check(all(r.snapshot and os.path.exists(os.path.join(r.snapshot, "result.json"))
                   for r in got), "every read kept for review")
+        # A modifier pressed on the panel: searched and priced again, UK asked anew.
+        shown = ov.panel.result
+        check("Stamped" in ov.panel.chip_labels, list(ov.panel.chip_labels))
+        ov.modify = lambda r, m: live.apply_modifiers(r, m, get=FakeGet(),
+                                                      price_for=fake_price)
+        ov.panel._press("Stamped")
+        check(shown.modifiers == ["Stamped"], shown.modifiers)
+        row = [i for i, r in page.results.items() if r is shown][0]
+        for _ in range(300):
+            if page.tv.set(row, "printing") == "Stamped" and shown.uk.get("price") \
+                    and page.tv.set(row, "uk"):
+                break
+            root.update()
+            root.after(20)
+        check("Stamped" in shown.title, shown.title)
+        check(uk_asked[-1].endswith("Stamped") or "Stamped" in uk_asked[-1], uk_asked)
+        check(ov.panel.chip_labels["Stamped"].cget("text").startswith("✓"), "pressed shows")
+        check(page.tv.set(row, "printing") == "Stamped", page.tv.set(row, "printing"))
+        ov.panel._press("Stamped")                  # and off again
+        for _ in range(300):
+            if page.tv.set(row, "printing") != "Stamped" and shown.uk.get("price"):
+                break
+            root.update()
+            root.after(20)
+        check("Stamped" not in shown.title and not shown.modifiers, shown.title)
         first = page.tv.get_children()[0]
         page.preview.show(first, 400, 300)
         root.update()
@@ -948,6 +1009,7 @@ def main():
         detector_checks()
         reading_checks()
         lookup_checks()
+        modifier_checks()
         foreign_checks()
         run_checks(work)
         sale_checks(work)

@@ -101,6 +101,9 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] A Japanese card: found in the Japanese catalogue, or the same-art English card marked check.
 - [ ] Signed in to Comp Finder: "eBay UK sold: £…" arrives under the prices and in
       the list's eBay UK sold column. Signed out: it says to sign in, nothing else breaks.
+- [ ] Modifier buttons under a read card: press Reverse Holo — "Looking it up again…",
+      then the reverse holo price, the eBay link and the UK sold price for a reverse holo.
+      Stamped adds "Stamped" to the searches. Press again to undo. Modifiers… edits the list.
 - [ ] £ on the overlay's bar: the purple sale box. Lay it over the auction panel; its
       bar follows the lot ("Sale · #007 · £7.00 · 0:03"). When the lot ends the price
       appears in the Sold for column against the card read for it, and in Sales file.

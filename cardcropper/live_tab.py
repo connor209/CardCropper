@@ -88,8 +88,12 @@ class LiveTab(ttk.Frame):
         ui.tip(uk, "Also look up recent eBay UK sales through Comp Finder (the Market page's "
                    "sign-in), priced by the same house rules. It arrives a little after the "
                    "reference prices.")
+        mods = ttk.Button(bar, text="Modifiers…", command=self.edit_modifiers)
+        mods.pack(side="left", padx=(12, 0))
+        ui.tip(mods, "The buttons under a read card on the overlay (Reverse Holo, Stamped…): "
+                     "press one and the card is priced and searched again with it.")
         key = ttk.Button(bar, text="API key…", command=self.set_key)
-        key.pack(side="left", padx=(12, 0))
+        key.pack(side="left", padx=(6, 0))
         ui.tip(key, "The Anthropic API key used to read cards (kept in the settings folder). "
                     "Each card read is one short request.")
         clear = ttk.Button(bar, text="Clear list", command=self.clear)
@@ -169,6 +173,7 @@ class LiveTab(ttk.Frame):
                                    on_more=self._more, on_update=self.uk_arrived,
                                    snapshots=self.snap_var.get, uk=self.uk_var.get,
                                    track=self.track_var.get, on_sale=self.sold,
+                                   modifiers=self.modifiers,
                                    on_sale_box=self._sale_box,
                                    sale_geometry=settings.get("live_sale_geometry"),
                                    sale_open=settings.get("live_sale_open", False),
@@ -265,6 +270,7 @@ class LiveTab(ttk.Frame):
         return (res.when, card.name if card else (r.get("name") or "—"),
                 (card.number if card else r.get("number", "")),
                 (card.set_name if card else r.get("set", "")),
+                ", ".join(res.modifiers) if res.modifiers else
                 r.get("printing", "") if r.get("printing") != "unknown" else "",
                 res.headline if res.status != "error" else res.error[:80], uk_text,
                 live.money(res.sold.get("price"), res.sold.get("currency"))
@@ -286,8 +292,9 @@ class LiveTab(ttk.Frame):
         self.tv.selection_set(iid)
 
     def uk_arrived(self, res):
-        """A lookup's eBay UK sold price arrived."""
-        self._record(res)
+        """A lookup's eBay UK sold price arrived — or a modifier changed its search."""
+        if not (res.uk or {}).get("pending"):
+            self._record(res)
         for iid, r in self.results.items():
             if r is res:
                 self.tv.item(iid, values=self._values(res))
@@ -364,6 +371,24 @@ class LiveTab(ttk.Frame):
             os.startfile(path)                              # noqa: S606 (Windows)
         except AttributeError:
             webbrowser.open("file://" + path)
+
+    def modifiers(self):
+        saved = folders.load_settings().get("live_modifiers")
+        if isinstance(saved, list) and saved:
+            return [str(m) for m in saved if str(m).strip()]
+        return list(live.MODIFIERS)
+
+    def edit_modifiers(self):
+        text = simpledialog.askstring(
+            "Modifiers",
+            "The buttons under a read card, separated by commas.\nReverse Holo, Holo, 1st "
+            "Edition and Shadowless change the printing priced; any other word (Stamped, "
+            "Promo…) is added to the eBay searches.\nLeave empty for the usual ones.",
+            parent=self, initialvalue=", ".join(self.modifiers()))
+        if text is None:
+            return
+        words = [w.strip() for w in text.split(",") if w.strip()]
+        folders.save_settings(live_modifiers=words or None)
 
     def set_key(self):
         cur = live.api_key()

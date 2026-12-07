@@ -433,6 +433,9 @@ class Result:
     sheet: list = field(default_factory=list)       # [(card, image)] shown to the model
     uk: dict = field(default_factory=dict)          # eBay UK sold comps, once fetched
     sold: dict = field(default_factory=dict)        # what the lot went for (SaleTracker)
+    modifiers: list = field(default_factory=list)   # words added by hand: Reverse Holo, Stamped…
+    mod_findings: list = field(default_factory=list)  # the notes those words added
+    set_aside: list = field(default_factory=list)   # notes a chosen printing answers
     candidates: int = 0
     headline: str = ""              # the one line of prices that matters
     lines: list = field(default_factory=list)       # further price lines
@@ -1037,6 +1040,91 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
     return res
 
 
+# ---------------------------------------------------------------- modifiers, by hand
+
+#: The buttons under a read card, unless the settings list others ("live_modifiers").
+MODIFIERS = ("Reverse Holo", "Holo", "1st Edition", "Shadowless", "Stamped", "Promo",
+             "Error")
+#: Of these, a card is one at most.
+EXCLUSIVE = ({"reverse holo", "holo", "non holo"},)
+#: Modifiers that are the card's printing: they replace the printing read off the card.
+PRINTING_WORDS = {"reverse holo", "holo", "non holo", "1st edition", "shadowless",
+                  "cosmos holo", "unlimited"}
+
+
+def toggle_modifier(mods, word):
+    """The modifiers after pressing `word`: on if off, off if on, its rivals off."""
+    low = word.casefold()
+    if any(m.casefold() == low for m in mods):
+        return [m for m in mods if m.casefold() != low]
+    rivals = set().union(*(g for g in EXCLUSIVE if low in g))
+    return [m for m in mods if m.casefold() not in rivals] + [word]
+
+
+def apply_modifiers(res, mods, get=None, price_for=None):
+    """
+    Search for the card again with words added by hand — "Reverse Holo",
+    "Stamped"… — for what cannot be seen through a stream. The eBay title and
+    link change; a printing (reverse holo, 1st edition…) also changes the
+    reference price, as Cardmarket prices it apart. The UK sold price, kept
+    for the old title, is cleared to be asked again. Slow (a price lookup):
+    off the window's thread.
+    """
+    mods = list(dict.fromkeys(m.strip() for m in mods if m and m.strip()))
+    res.modifiers = mods
+    reading = res.reading or {}
+    lang_word = foreign(reading)
+    printing = [m for m in mods if m.casefold() in PRINTING_WORDS]
+    other = [m for m in mods if m.casefold() not in PRINTING_WORDS]
+    read_as = PRINT_QUERY.get(reading.get("printing", ""), "")
+    words = " ".join((printing or ([read_as] if read_as else [])) + other)
+    res.findings = [f for f in res.findings if f not in res.mod_findings] + res.set_aside
+    res.mod_findings, res.set_aside = [], []
+    if printing:
+        # "Comes as Normal, Reverse Holo — ask": asked, and answered.
+        res.set_aside = [f for f in res.findings if str(f).startswith(("Comes as ", "Read as "))]
+        res.findings = [f for f in res.findings if f not in res.set_aside]
+    card = res.card
+    if card is None:
+        base = " ".join(p for p in (reading.get("name_en") or reading.get("name", ""),
+                                    reading.get("number", ""), reading.get("set", "")) if p)
+        res.title = " ".join(p for p in (base, " ".join(mods), lang_word) if p)
+    else:
+        res.title = catalog.title_for(card, words)
+        if lang_word and lang_word.lower() not in res.title.lower():
+            res.title += f" {lang_word}"
+        claimed = catalog.parse_title(f"{card.name} {words}").get("printing") or set()
+        if price_for is None:
+            from . import cardmarket
+            price_for, describe = cardmarket.price_for, cardmarket.describe
+        else:
+            describe = lambda f: ""                             # noqa: E731
+        try:
+            cm = price_for(card, get=get, printing=claimed)
+        except Exception:                                   # noqa: BLE001
+            cm = None
+        head = cardmarket_headline(cm)
+        tcg = tcg_line(card, " ".join(printing) or read_as or reading.get("printing", ""))
+        ref = catalog.ref_price(card)
+        res.headline = head or (tcg.replace("TCGplayer: ", "") + " TCGplayer" if tcg else "") \
+            or (f"{ref} reference" if ref else "No reference price")
+        res.lines = [x for x in ((describe(cm) if cm else ""), tcg) if x]
+        if printing and card.printings and not any(
+                p.casefold() in {x.casefold() for x in card.printings} or
+                any(p.casefold() in x.casefold() for x in card.printings) for p in printing):
+            res.mod_findings.append(_finding(
+                f"The catalogue lists this card only as {', '.join(card.printings)} — "
+                f"{' / '.join(printing)} may not exist for it.", "warn"))
+    if other:
+        res.mod_findings.append(_finding(
+            f"{', '.join(other)}: the reference prices are for the plain card; the eBay "
+            "searches look for this.", "note"))
+    res.findings = res.mod_findings + res.findings
+    res.ebay_url = catalog.ebay_sold_url(res.title)
+    res.uk = {}
+    return res
+
+
 def run(frame, game="auto", client_=None, **kw):
     """identify + lookup for one frame, never raising: an error is a Result."""
     started = time.monotonic()
@@ -1169,6 +1257,7 @@ def snapshot_data(res):
         "lines": list(res.lines),
         "findings": [{"text": str(f), "level": getattr(f, "level", "note")}
                      for f in res.findings],
+        "modifiers": list(res.modifiers),
         "method": res.method, "found_by": res.found_by, "seconds": round(res.seconds, 2),
         "error": res.error, "reading": r,
         "sheet": [{"id": c.id, "name": c.name, "number": c.number, "set": c.set_name}
