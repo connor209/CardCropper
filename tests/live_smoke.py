@@ -16,6 +16,7 @@ import tempfile
 import urllib.parse
 from types import SimpleNamespace
 
+import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -441,6 +442,130 @@ class SeqClient:
                                content=[SimpleNamespace(type="text", text=self.texts.pop(0))])
 
 
+def quick_index():
+    """A picture index of the five Pikachu printings, Raichu and six others."""
+    from cardcropper import card_index as ci
+    import numpy as np
+    pics = [synthetic(i) for i in range(400, 406)] + [ART[f"img{i}.png"] for i in range(1, 6)] \
+        + [ART["raichu.png"]]
+    packed = [ci.pack(catalog.fingerprint(im)) for im in pics]
+    ids = [f"other-{i}" for i in range(6)] + [p["id"] for p in PRINTINGS] + ["raichu-1"]
+    return ci.Index(ids, ["Other"] * 6 + ["Pikachu"] * 5 + ["Raichu"],
+                    np.stack([b for b, _ in packed]), np.stack([h for _, h in packed]))
+
+
+def framed(art, seed=0):
+    """A catalogue picture shown on a mat, as a stream frame, with its outline."""
+    from cardcropper import live_detect as ld
+    frame, pts = card_on_mat(art, size=(640, 480), centre=(320, 240), height=330,
+                             angle=6 + seed)
+    return frame, ld.Quad(points=ld.order_corners(np.asarray(pts, np.float32)), score=1,
+                          aspect=0.716)
+
+
+def quick_checks():
+    """By picture first: one request reads the card and picks it from the picture's matches."""
+    from cardcropper import live_detect
+    if not live_detect.available():
+        print("live smoke: no OpenCV, picture-first path not checked")
+        return
+    idx = quick_index()
+    load = ART.__getitem__
+    frame, quad = framed(ART["img3.png"])
+    q = live.picture_candidates(frame, quad, index=idx, get=PrintingsGet(), load_image=load)
+    check(q is not None and q["cards"][0].id == "set3-25", q and [c.id for c in q["cards"]])
+    check(q["short"][0][1] is ART["img3.png"], "candidates come with their pictures")
+    pick = [c.id for c in q["cards"]].index("set3-25") + 1
+    read = ('{"card_visible": true, "game": "pokemon", "language": "en", "name": "Pikachu", '
+            '"number": "", "confidence": "high", "pick": %d, "pick_confidence": "high"}')
+    c = SeqClient(read % pick)
+    early = []
+    res = live.run(frame, client_=c, quad=quad, index=idx, get=PrintingsGet(),
+                   load_image=load, price_for=fake_price, early=early.append)
+    check(res.card is not None and res.card.id == "set3-25", (res.status, res.error, res.card))
+    check(len(c.sent) == 1, f"one request, not two: {len(c.sent)}")
+    sent = c.sent[0]["messages"][0]["content"]
+    check([b["type"] for b in sent] == ["image", "image", "text"] and "pick" in sent[2]["text"],
+          "the frame, the sheet, and both questions")
+    check(early and early[0]["cards"][0].id == "set3-25", "the best match shown at once")
+    check(res.status == "ok" and res.method == ("picked by eye" if len(q["short"]) > 1
+                                                else "reading"), (res.method, res.status))
+    check({"picture search", "read + pick", "price"} <= set(res.timings), res.timings)
+    check("timings" in live.snapshot_data(res), "timings kept for review")
+
+    # Not among the picture's matches: read already done, so only the pick is asked again.
+    c = SeqClient(read % 0, '{"pick": 1, "confidence": "high", "why": "same"}')
+    res = live.run(frame, client_=c, quad=quad, index=idx, get=PrintingsGet(),
+                   load_image=load, price_for=fake_price)
+    check(len(c.sent) == 2 and res.card is not None, (len(c.sent), res.error))
+    # The read name disagrees with the picture's pick: the name wins, searched as before.
+    c = SeqClient((read % pick).replace("Pikachu", "Raichu"),
+                  '{"pick": 1, "confidence": "high", "why": "same"}')
+    res = live.run(frame, client_=c, quad=quad, index=idx, get=PrintingsGet(),
+                   load_image=load, price_for=fake_price)
+    check(res.method != "picked by eye" and res.status != "ok",
+          ("Raichu read: searched by name, the Pikachu not simply taken", res.method, res.status))
+
+    # Trusted: a clear match is taken without any request.
+    c = SeqClient()
+    q = live.picture_candidates(frame, quad, index=idx, get=PrintingsGet(), load_image=load)
+    res = live.run(frame, client_=c, quad=quad, index=idx, get=PrintingsGet(),
+                   load_image=load, price_for=fake_price, trust_picture=True)
+    if q["decisive"]:
+        check(not c.sent and res.method == "picture only" and res.card.id == "set3-25",
+              (len(c.sent), res.method, res.error))
+        check(res.status == "ok" and "not checked" in str(res.findings[0]), res.findings[:1])
+    else:
+        check(len(c.sent) >= 1, "not clear enough: read as usual")
+    # No outline to cut the card out by: read as before.
+    check(live.picture_candidates(frame, None, detect=False, index=idx) is None, "detect off")
+
+
+def sighting_checks(work):
+    """Reads marked right teach the index how the card looks on the stream."""
+    from cardcropper import card_index as ci
+    idx = quick_index()
+    ci.reset()
+    ci._loaded = idx
+    try:
+        frame, quad = framed(ART["img2.png"], seed=3)
+        from cardcropper import live_detect
+        seen = live_detect.rectify(frame, quad) if live_detect.available() else ART["img2.png"]
+        fp = catalog.fingerprint(seen)
+        before = idx.similarity(fp, ["set2-25"])["set2-25"]
+        check(ci.remember("set2-25", "Pikachu", seen, "d1-t1"), "remembered")
+        check(idx.similarity(fp, ["set2-25"])["set2-25"] >= before, "best of its pictures")
+        hits = idx.search(fp, k=3)
+        check(hits[0][0] == "set2-25" and len({h[0] for h in hits}) == len(hits),
+              ("a sighting counts for its card, once", hits))
+        check(ci.remember("set2-25", "Pikachu", seen, "d1-t1") and
+              len(idx.sightings("set2-25")) == 1, "the same read is kept once")
+        for n in range(ci.MAX_SIGHTINGS + 3):
+            ci.remember("set2-25", "Pikachu", seen, f"d2-{n}")
+        check(len(idx.sightings("set2-25")) == ci.MAX_SIGHTINGS, idx.sightings("set2-25"))
+        check(not ci.remember("nope-1", "Nope", seen, "x"), "only cards the index has")
+        check(ci.forget("set2-25", "d2-10") and "set2-25~seen-d2-10" not in idx, "forgotten")
+        check(os.path.exists(ci.extras_path()), "kept on this machine")
+
+        # Through Review: marking a snapshot right learns it, unmarking forgets.
+        folder = os.path.join(work, "snaps-learn", "2026-12-08", "101010-000")
+        os.makedirs(folder)
+        seen.save(os.path.join(folder, "card.jpg"))
+        with open(os.path.join(folder, "result.json"), "w", encoding="utf-8") as fh:
+            json.dump({"card_id": "set4-25", "name": "Pikachu", "found_by": "outline",
+                       "verdict": ""}, fh)
+        live.set_verdict(folder, "right")
+        check("set4-25~seen-2026-12-08-101010-000" in idx, idx.sightings("set4-25"))
+        live.set_verdict(folder, "wrong")
+        check(not idx.sightings("set4-25"), "marked wrong: forgotten")
+    finally:
+        try:
+            os.remove(ci.extras_path())
+        except OSError:
+            pass
+        ci.reset()
+
+
 def pick_run_checks():
     load = ART.__getitem__
     c = SeqClient('{"card_visible": true, "game": "pokemon", "name": "Pikachu", "hp": "HP 80",'
@@ -843,7 +968,7 @@ def window_checks(work):
 
         calls = []
 
-        def runner(img, game="auto", quad=None, detect=True):
+        def runner(img, game="auto", quad=None, detect=True, **kw):
             calls.append(game)
             pika = synthetic(1)
             return live.lookup(pika_reading(), img, get=FakeGet(),
@@ -907,6 +1032,16 @@ def window_checks(work):
             root.update()
             root.after(20)
         check("Stamped" not in shown.title and not shown.modifiers, shown.title)
+        from cardcropper import live_detect
+        if live_detect.available():
+            frame, quad = framed(ART["img3.png"])
+            q = live.picture_candidates(frame, quad, index=quick_index(), get=PrintingsGet(),
+                                        load_image=ART.__getitem__)
+            ov.panel.show_early(q)
+            root.update()
+            check("Pikachu" in ov.panel.name.cget("text") and
+                  "confirm" in ov.panel.price.cget("text"), "the picture's match shown early")
+            ov.panel.show(got[-1])
         first = page.tv.get_children()[0]
         page.preview.show(first, 400, 300)
         root.update()
@@ -1019,6 +1154,8 @@ def main():
         printings_checks()
         index_checks(work)
         pick_run_checks()
+        quick_checks()
+        sighting_checks(work)
         detector_card_checks()
         key_checks(work)
         window_checks(work)

@@ -234,6 +234,10 @@ class ReviewWindow:
         sold = live.sale_line(d.get("sold"))
         if sold:
             lines.append(sold)
+        steps = d.get("timings") or {}
+        if steps:
+            lines.append("Took " + " · ".join(f"{k} {v:.1f}s" for k, v in steps.items())
+                         + (f" — {d['seconds']:.1f}s in all" if d.get("seconds") else ""))
         lines += [f"• {f['text']}" for f in d.get("findings") or []]
         if d.get("error"):
             lines.append(d["error"])

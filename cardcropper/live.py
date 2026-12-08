@@ -436,6 +436,7 @@ class Result:
     modifiers: list = field(default_factory=list)   # words added by hand: Reverse Holo, Stamped…
     mod_findings: list = field(default_factory=list)  # the notes those words added
     set_aside: list = field(default_factory=list)   # notes a chosen printing answers
+    timings: dict = field(default_factory=dict)     # seconds each step took
     candidates: int = 0
     headline: str = ""              # the one line of prices that matters
     lines: list = field(default_factory=list)       # further price lines
@@ -834,18 +835,30 @@ def pick_from_sheet(card_img, images, name, client_):
 
 
 def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_for=None,
-           picker=None, quad=None, detect=True, index="auto"):
+           picker=None, quad=None, detect=True, index="auto", pre=None):
     """
     A reading (from `identify`) → a Result: the catalogue card it is, its
     reference prices and what a buyer should check. Never raises for a card
     it cannot find — that is a Result too.
+
+    `pre` is picture_candidates' answer when the cards were found by picture
+    before the card was read: they stand in for the search by name.
     """
     started = time.monotonic()
     now = _dt.datetime.now().strftime("%H:%M:%S")
     if not reading.get("card_visible"):
         return Result(now, "no card", reading, frame=frame)
-    card_img, res_found_by = card_picture(frame, reading, quad, detect)
+    if pre is not None:
+        card_img, res_found_by = pre["card_img"], pre["found_by"]
+    else:
+        card_img, res_found_by = card_picture(frame, reading, quad, detect)
     res = Result(now, "not found", reading, frame=card_img, found_by=res_found_by)
+    lap = [time.monotonic()]
+
+    def timed(step):
+        t = time.monotonic()
+        res.timings[step] = res.timings.get(step, 0.0) + t - lap[0]
+        lap[0] = t
     lang_word = foreign(reading)
     title_guess = " ".join(p for p in (reading.get("name_en") or reading["name"],
                                        reading["number"], reading["set"], lang_word) if p)
@@ -870,9 +883,14 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
         res.seconds = time.monotonic() - started
         return res
 
-    fp = catalog.fingerprint(card_img) if card_img is not None else None
+    if pre is not None:
+        fp = pre["fp"]
+    else:
+        fp = catalog.fingerprint(card_img) if card_img is not None else None
     found, extras = [], {}
-    if cat_game == "pokemon-jp":
+    if pre is not None:
+        found, extras = list(pre["cards"]), dict(pre["extras"])
+    if cat_game == "pokemon-jp" and pre is None:
         # Japanese, Korean, Chinese: their own sets and numbering. The Japanese
         # catalogue first; failing that, the English card with the same artwork.
         found, extras, res.error = asian_candidates(reading, get=get)
@@ -899,6 +917,7 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
                 res.error = str(exc)
             by_picture = bool(found)
     total = len(found)
+    timed("catalogue")
     # The number read off the card outranks everything else: when it was
     # legible, only the printings carrying it are left to choose between.
     same_number = [c for c in found if numbers_agree(reading.get("number", ""), c)]
@@ -932,7 +951,9 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
 
     if load_image is None:
         from .variant_tab import fetch_image as load_image
-    short = shortlist(reading, found, extras, card_img, load_image, index=index, fp=fp)
+    short = pre["short"] if pre is not None else \
+        shortlist(reading, found, extras, card_img, load_image, index=index, fp=fp)
+    timed("pictures")
     # The likeliest card's price is fetched while the model compares the
     # pictures (TCGdex can take seconds); asked again only if another wins.
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -949,6 +970,7 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
             res.findings.append(_finding(f"Could not compare the pictures: {exc}", "note"))
         if picked is not None:
             best, res.image, _, sim = short[picked]
+    timed("pick")
     res.card = best
     res.score = sim if card_img is not None and res.image is not None else None
     res.method = ("picked by eye" if picked is not None else
@@ -974,7 +996,7 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
                 f"The picture looks most like {top[0][1]} ({top[0][0]}), not "
                 f"{best.name} — check the name.", "warn"))
     if picked is not None:
-        what = (f"{total} cards found by picture" if by_picture
+        what = (f"{total} cards found by picture" if by_picture or pre is not None
                 else f"{total} printings named {best.name}")
         res.findings.insert(0, _finding(
             f"Picked by eye from {len(short)} of {what}"
@@ -998,6 +1020,7 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
 
     # Prices: what is already on hand, nothing slow.
     cm = early.result() if best is short[0][0] else price(best)
+    timed("price")
     head = cardmarket_headline(cm)
     tcg = tcg_line(best, printing_label or reading.get("printing", ""))
     ref = catalog.ref_price(best)
@@ -1125,18 +1148,199 @@ def apply_modifiers(res, mods, get=None, price_for=None):
     return res
 
 
-def run(frame, game="auto", client_=None, **kw):
-    """identify + lookup for one frame, never raising: an error is a Result."""
+# ---------------------------------------------------------------- by picture first
+
+#: Cards put on the sheet the model reads alongside the frame.
+QUICK_SIZE = 12
+#: A picture match this close, and this far ahead of the next card, may be
+#: trusted without reading the card at all — when the page allows it.
+TRUST_SIM = 0.90
+TRUST_GAP = 0.08
+
+QUICK_PROMPT = """
+
+Image 2 is a sheet of numbered catalogue pictures: the cards that look most like
+it, found by comparing pictures (the right one may not be there). Add two keys
+to the same JSON object:
+"pick": <the number on the sheet that is the SAME card and printing as the one
+shown, or 0 if none of them is>,
+"pick_confidence": "high|medium|low"
+To pick, compare the artwork first (pose, background, composition), then the
+frame and border, the text layout and the set symbol; ignore glare and colour
+casts from the stream."""
+
+
+def picture_candidates(frame, quad=None, detect=True, index="auto", get=None,
+                       load_image=None, k=QUICK_SIZE):
+    """
+    The card in the frame matched against every Pokémon card by picture,
+    before anything is read: {card_img, found_by, fp, hits, cards, extras,
+    short, decisive, seconds}, or None when there is no outline to cut the
+    card out by, no index, or nothing close. A few milliseconds for the
+    search; the candidates' details and pictures come from the catalogue
+    (kept on disk after the first time).
+    """
     started = time.monotonic()
+    if frame is None or not detect:
+        return None
+    from . import live_detect
+    if not live_detect.available():
+        return None
+    if index == "auto":
+        index = picture_index("pokemon")
+    if index is None or not len(index):
+        return None
     try:
-        c = client_ or client()
-        reading = identify(frame, game=game, client_=c)
-        kw.setdefault("picker", lambda img, images: pick_from_sheet(
-            img, images, reading.get("name_en") or reading.get("name", ""), c))
-        res = lookup(reading, frame, game=game, **kw)
+        if quad is None:
+            quad = live_detect.best_card(frame)
+        if quad is None:
+            return None
+        card_img = live_detect.rectify(frame, quad)
+    except Exception:                                       # noqa: BLE001
+        return None
+    fp = catalog.fingerprint(card_img)
+    hits = [h for h in index.search(fp, k=k) if h[2] >= catalog.UNCERTAIN - 0.1]
+    if not hits or hits[0][2] < catalog.UNCERTAIN:
+        return None         # nothing really like it: another game, or not a card
+    try:
+        cards, extras = pokemon_by_ids([h[0] for h in hits], get=get)
+    except Exception:                                       # noqa: BLE001
+        return None
+    if not cards:
+        return None
+    if load_image is None:
+        from .variant_tab import fetch_image as load_image
+    sims = {h[0]: h[2] for h in hits}
+    images = {c.id: im for c, im in _load_images(cards, load_image)}
+    short = [(c, images.get(c.id), 4 * sims.get(c.id, 0.0), sims.get(c.id, 0.0))
+             for c in cards]
+    top = hits[0][2]
+    second = hits[1][2] if len(hits) > 1 else 0.0
+    return {"card_img": card_img, "found_by": "outline", "fp": fp, "hits": hits,
+            "cards": cards, "extras": extras, "short": short,
+            "decisive": top >= TRUST_SIM and top - second >= TRUST_GAP,
+            "seconds": time.monotonic() - started}
+
+
+def identify_and_pick(img, sheet_images, game="auto", client_=None):
+    """
+    One request for both: read the card in the frame, and say which of the
+    candidates found by picture it is. Returns (reading, index into
+    sheet_images or None, confidence).
+    """
+    hint = GAMES.get(game, "")
+    content = [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                     "data": _jpeg_b64(img)}},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                     "data": _jpeg_b64(contact_sheet(sheet_images), 1400)}},
+        {"type": "text", "text": PROMPT.format(
+            game_hint=f" The stream is selling {hint} cards." if hint else "") + QUICK_PROMPT},
+    ]
+    c = client_ or client()
+    response = c.beta.messages.create(
+        model=MODEL,
+        max_tokens=2500,
+        output_config={"effort": EFFORT},
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+        messages=[{"role": "user", "content": content}],
+    )
+    if response.stop_reason == "refusal":
+        raise RuntimeError("the model declined to read this frame")
+    text = "".join(b.text for b in response.content if b.type == "text")
+    reading = parse_reading(text)
+    pick, conf = None, "low"
+    m = re.search(r"\{.*\}", text, re.S)
+    try:
+        d = json.loads(m.group(0))
+        n = int(d.get("pick") or 0)
+        pick = n - 1 if 1 <= n <= len(sheet_images) else None
+        conf = str(d.get("pick_confidence") or "low").lower().strip()
+    except (TypeError, ValueError, AttributeError):
+        pass
+    return reading, pick, conf
+
+
+def names_agree(reading, card):
+    """Whether what was read names this card (any word of the name in common)."""
+    read = _words(reading.get("name_en") or reading.get("name"))
+    return bool(read & _words(card.name))
+
+
+def picture_reading(card):
+    """A reading made up from a card found by picture alone (nothing was read)."""
+    num = card.number
+    if card.set_total and num.isdigit():
+        num = f"{num}/{card.set_total}"
+    return {"card_visible": True, "game": card.game or "pokemon", "language": "en",
+            "name": card.name, "name_en": card.name, "number": num, "set": card.set_name,
+            "set_code": "", "printing": "unknown", "graded": None, "box": None,
+            "confidence": "medium", "note": "", "hp": "", "attacks": [], "attacks_en": [],
+            "illustrator": "", "style": ""}
+
+
+def run(frame, game="auto", client_=None, early=None, trust_picture=False, **kw):
+    """
+    identify + lookup for one frame, never raising: an error is a Result.
+
+    By picture first: the card cut out along its outline is compared with
+    every card in the picture index (milliseconds), and `early(quick)` is told
+    the best match at once. Then ONE request reads the card and picks from
+    those candidates. Only when the card is not among them (or the read name
+    disagrees) does it fall back to the search by name and a second request
+    to pick the printing. With `trust_picture`, a match that is both very
+    close and well clear of the next card is taken without reading at all.
+    """
+    started = time.monotonic()
+    timings = {}
+    res = None
+    try:
+        quick = None
+        if game in ("auto", "pokemon"):
+            quick = picture_candidates(frame, kw.get("quad"), kw.get("detect", True),
+                                       index=kw.get("index", "auto"), get=kw.get("get"),
+                                       load_image=kw.get("load_image"))
+        if quick is not None:
+            timings["picture search"] = quick["seconds"]
+            if early is not None:
+                try:
+                    early(quick)
+                except Exception:                           # noqa: BLE001
+                    pass
+        if quick is not None and trust_picture and quick["decisive"]:
+            best = quick["cards"][0]
+            pre = dict(quick, cards=[best], short=quick["short"][:1])
+            res = lookup(picture_reading(best), frame, game=game, pre=pre, picker=None,
+                         **{k: v for k, v in kw.items() if k != "picker"})
+            res.method = "picture only"
+            res.findings.insert(0, _finding(
+                f"Matched by picture alone ({quick['hits'][0][2]:.2f}), without reading the "
+                "card: its language, printing and any grade were not checked.", "note"))
+        else:
+            c = client_ or client()
+            t = time.monotonic()
+            if quick is not None:
+                reading, pick, conf = identify_and_pick(
+                    frame, [im for _, im, _, _ in quick["short"]], game=game, client_=c)
+                timings["read + pick"] = time.monotonic() - t
+                card = quick["short"][pick][0] if pick is not None else None
+                if card is not None and reading.get("card_visible") and \
+                        reading.get("language") not in ASIAN and names_agree(reading, card):
+                    res = lookup(reading, frame, game=game, pre=quick,
+                                 picker=lambda img, images: (pick, conf, "one look"),
+                                 **{k: v for k, v in kw.items() if k != "picker"})
+            else:
+                reading = identify(frame, game=game, client_=c)
+                timings["read"] = time.monotonic() - t
+            if res is None:
+                kw.setdefault("picker", lambda img, images: pick_from_sheet(
+                    img, images, reading.get("name_en") or reading.get("name", ""), c))
+                res = lookup(reading, frame, game=game, **kw)
     except Exception as exc:                                # noqa: BLE001
         res = Result(_dt.datetime.now().strftime("%H:%M:%S"), "error", frame=frame,
                      error=str(exc) or exc.__class__.__name__)
+    res.timings = dict(timings, **(res.timings or {}))
     res.seconds = time.monotonic() - started
     return res
 
@@ -1259,6 +1463,7 @@ def snapshot_data(res):
                      for f in res.findings],
         "modifiers": list(res.modifiers),
         "method": res.method, "found_by": res.found_by, "seconds": round(res.seconds, 2),
+        "timings": {k: round(v, 2) for k, v in (res.timings or {}).items()},
         "error": res.error, "reading": r,
         "sheet": [{"id": c.id, "name": c.name, "number": c.number, "set": c.set_name}
                   for c, _ in res.sheet],
@@ -1322,12 +1527,40 @@ def set_verdict(folder, verdict):
     path = os.path.join(folder, "result.json")
     with open(path, encoding="utf-8") as fh:
         d = json.load(fh)
+    was = d.get("verdict", "")
     d["verdict"] = verdict
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(d, fh, indent=1)
     os.replace(tmp, path)
+    if verdict != was:
+        learn_from(folder, d)
     return d
+
+
+#: How a card was cut out of the frame for its picture to be worth learning from.
+LEARN_FROM = ("outline", "near the reading")
+
+
+def learn_from(folder, d):
+    """
+    Marked right: the card as cut out of the stream is kept as another
+    picture of the card it was (card_index.remember). Unmarked or marked
+    wrong: forgotten again. Only cards cut out along their outline — a loose
+    crop is too rough a picture to learn from.
+    """
+    card_id = d.get("card_id")
+    if not card_id:
+        return False
+    from . import card_index
+    tag = os.path.basename(os.path.dirname(folder)) + "-" + os.path.basename(folder)
+    try:
+        if d.get("verdict") == "right" and d.get("found_by") in LEARN_FROM:
+            with Image.open(os.path.join(folder, "card.jpg")) as im:
+                return card_index.remember(card_id, d.get("name", ""), im.convert("RGB"), tag)
+        return card_index.forget(card_id, tag)
+    except Exception:                                       # noqa: BLE001
+        return False
 
 
 def review_summary(rows):

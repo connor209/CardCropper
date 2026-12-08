@@ -1164,6 +1164,25 @@ Every card read is listed on the page (newest first) and appended to
 price and an eBay sold link. Rest the pointer on a row to pop out the card as
 it was captured beside the catalogue picture picked for it.
 
+**By picture first.** The moment a card stops moving, its picture (cut
+out along the outline) is compared with every Pokémon card in the picture
+index — milliseconds — and the closest match appears on the panel at once,
+marked "Reading the card to confirm…". Then **one** request both reads the
+card and picks it from the dozen closest pictures, where before it took two
+(read, then pick the printing). Only when the card is not among them, or the
+name read disagrees, does it fall back to the search by name and a second
+request. **Trust clear picture matches** (off by default) goes further: a
+match that is very close (0.90) and well clear of every other card (by 0.08)
+is taken without reading the card at all — about a second, no request — but
+then its language, printing and any grade are not checked. Turn it on once
+Review… shows the picture alone is reliable on your streams. Review… shows
+how long each step of every read took.
+
+**It learns your streams.** Marking a read **right** in Review… keeps the
+card as it looked on the stream as another picture of it (up to eight per
+card), so the same card under the same seller's lights is found more surely
+next time. Marking it wrong again, or clearing the mark, forgets it.
+
 **Modifiers, for what the stream cannot show.** Under each card read, the
 panel beside the frame has a row of buttons — **Reverse Holo**, **Holo**,
 **1st Edition**, **Shadowless**, **Stamped**, **Promo**, **Error**. Press one

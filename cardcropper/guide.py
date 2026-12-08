@@ -184,6 +184,10 @@ listings, Card lookup (all its printings), or UK sold prices on the Market page.
 The picture index (downloaded by itself, about 3 MB) lets it compare every printing at once,
 and find a card by its picture alone when the name cannot be read.
 
+A Pokémon card's closest picture shows at once; one request then reads and confirms it.
+Trust clear picture matches skips that request when the picture leaves no doubt. Reads
+marked right in Review… are learned, so the same card is found more surely next time.
+
 The buttons under a read card (Reverse Holo, Stamped, 1st Edition…) add what the stream
 cannot show: the card is priced and searched again with it. Modifiers… changes the list.
 

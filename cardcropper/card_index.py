@@ -79,6 +79,15 @@ def scores(fp, bits, hists):
 
 # ---------------------------------------------------------------- the index
 
+#: How many stream sightings are kept per card, newest kept.
+MAX_SIGHTINGS = 8
+
+
+def base_id(card_id):
+    """The card a fingerprint belongs to: "base1-58~seen-…" → "base1-58"."""
+    return card_id.split("~", 1)[0]
+
+
 
 class Index:
     """ids, names and packed fingerprints of every catalogue card, searchable by picture."""
@@ -89,8 +98,17 @@ class Index:
         self.bits = bits if bits is not None else np.zeros((0, 16), np.uint8)
         self.hists = hists if hists is not None else np.zeros((0, HIST), np.float16)
         self.meta = dict(meta or {})
-        self._pos = {i: n for n, i in enumerate(self.ids)}
         self._lock = threading.Lock()
+        self._reindex()
+
+    def _reindex(self):
+        self._pos = {i: n for n, i in enumerate(self.ids)}
+        # A card can have more than one fingerprint: its catalogue picture, and
+        # how it looked on a stream when a read of it was marked right
+        # ("base1-58~seen-…"). All of them stand for the same card.
+        self._alias = {}
+        for n, i in enumerate(self.ids):
+            self._alias.setdefault(base_id(i), []).append(n)
 
     def __len__(self):
         return len(self.ids)
@@ -125,10 +143,27 @@ class Index:
                 self.bits[n], self.hists[n] = b, h
                 return
             self._pos[card_id] = len(self.ids)
+            self._alias.setdefault(base_id(card_id), []).append(len(self.ids))
             self.ids.append(card_id)
             self.names.append(name)
             self.bits = np.vstack([self.bits, b[None]])
             self.hists = np.vstack([self.hists, h[None]])
+
+    def remove(self, card_id):
+        """Drop one fingerprint (a stream sighting no longer marked right)."""
+        with self._lock:
+            n = self._pos.get(card_id)
+            if n is None:
+                return False
+            del self.ids[n], self.names[n]
+            self.bits = np.delete(self.bits, n, axis=0)
+            self.hists = np.delete(self.hists, n, axis=0)
+            self._reindex()
+            return True
+
+    def sightings(self, card_id):
+        """The stream sightings kept for a card: their ids."""
+        return [self.ids[n] for n in self._alias.get(card_id, ()) if self.ids[n] != card_id]
 
     def merge(self, other):
         for n, i in enumerate(other.ids):
@@ -140,6 +175,7 @@ class Index:
         if keep:
             self.bits = np.vstack([self.bits, other.bits[keep]])
             self.hists = np.vstack([self.hists, other.hists[keep]])
+        self._reindex()
         return self
 
     def fingerprint(self, card_id):
@@ -151,13 +187,16 @@ class Index:
         return np.concatenate([bits, self.hists[n].astype(np.float32)])
 
     def similarity(self, fp, card_ids):
-        """{card id: similarity} for those of `card_ids` in the index."""
-        rows = [(i, self._pos[i]) for i in card_ids if i in self._pos]
+        """{card id: similarity} for those of `card_ids` in the index (its best fingerprint)."""
+        rows = [(i, n) for i in card_ids for n in self._alias.get(i, ())]
         if not rows or fp is None:
             return {}
         idx = np.array([n for _, n in rows])
         s = scores(fp, self.bits[idx], self.hists[idx])
-        return {i: float(v) for (i, _), v in zip(rows, s)}
+        out = {}
+        for (i, _), v in zip(rows, s):
+            out[i] = max(out.get(i, 0.0), float(v))
+        return out
 
     def search(self, fp, k=20, name=None):
         """The k closest cards to a fingerprint: [(card id, name, similarity)], best first."""
@@ -167,8 +206,15 @@ class Index:
         if name:
             want = name.casefold()
             s = np.where([n.casefold() == want for n in self.names], s, -1.0)
-        top = np.argsort(-s)[:k]
-        return [(self.ids[n], self.names[n], float(s[n])) for n in top if s[n] >= 0]
+        out, seen = [], set()
+        for n in np.argsort(-s):
+            if s[n] < 0 or len(out) >= k:
+                break
+            cid = base_id(self.ids[n])      # a sighting counts for its card, once
+            if cid not in seen:
+                seen.add(cid)
+                out.append((cid, self.names[n], float(s[n])))
+        return out
 
 
 # ---------------------------------------------------------------- on disk, in the app
@@ -267,6 +313,44 @@ def learn(card, img, save_every=20):
 
 
 _extras_index = None
+
+
+def remember(card_id, name, img, tag):
+    """
+    A read marked right in Review: keep how the card looked on the stream as
+    another fingerprint of it, so the next time it is shown — same seller,
+    same lighting, same sleeve — the picture search finds it more surely.
+    Kept with this machine's extras; at most MAX_SIGHTINGS per card.
+    """
+    global _dirty
+    idx = current(fetch=False)
+    if idx is None or img is None or card_id not in idx:
+        return False                # only cards the index knows (English Pokémon)
+    sid = f"{card_id}~seen-{tag}"
+    fp = catalog.fingerprint(img)
+    extras = _extras()
+    for target in (idx, extras):
+        old = [i for i in target.sightings(card_id) if i != sid]
+        for i in old[:max(0, len(old) - MAX_SIGHTINGS + 1)]:
+            target.remove(i)
+        target.add(sid, name, fp)
+    _dirty += 1
+    flush()
+    return True
+
+
+def forget(card_id, tag):
+    """A sighting no longer marked right: drop it again."""
+    global _dirty
+    sid = f"{card_id}~seen-{tag}"
+    gone = False
+    for target in (current(fetch=False), _extras()):
+        if target is not None and target.remove(sid):
+            gone = True
+    if gone:
+        _dirty += 1
+        flush()
+    return gone
 
 
 def _extras():

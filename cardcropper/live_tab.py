@@ -46,8 +46,12 @@ class LiveTab(ttk.Frame):
         self.recorded = {}         # id -> live.Result already written to the CSV
         self.worker = None         # the overlay's thread, for the app's busy check
 
-        bar = ttk.Frame(self)
-        bar.grid(row=0, column=0, sticky="ew")
+        top = ttk.Frame(self)
+        top.grid(row=0, column=0, sticky="ew")
+        bar = ttk.Frame(top)                # the buttons
+        bar.pack(fill="x")
+        opts = ttk.Frame(top)               # the settings, on a line of their own
+        opts.pack(fill="x", pady=(6, 0))
         self.open_btn = ttk.Button(bar, text="Open overlay", style="Accent.TButton",
                                    command=self.toggle_overlay)
         self.open_btn.pack(side="left")
@@ -66,14 +70,14 @@ class LiveTab(ttk.Frame):
                      "the card.")
         settings = folders.load_settings()
         self.snap_var = tk.BooleanVar(value=settings.get("live_snapshots", True))
-        snap = ttk.Checkbutton(bar, text="Keep pictures", variable=self.snap_var,
+        snap = ttk.Checkbutton(opts, text="Keep pictures", variable=self.snap_var,
                                command=lambda: folders.save_settings(
                                    live_snapshots=self.snap_var.get()))
-        snap.pack(side="left", padx=(8, 0))
+        snap.pack(side="left")
         ui.tip(snap, "Save the frame, the card as captured and the printing chosen for every "
                      "read, so you can check them afterwards with Review….")
         self.track_var = tk.BooleanVar(value=settings.get("live_track", True))
-        track = ttk.Checkbutton(bar, text="Find card edges", variable=self.track_var,
+        track = ttk.Checkbutton(opts, text="Find card edges", variable=self.track_var,
                                 command=lambda: folders.save_settings(
                                     live_track=self.track_var.get()))
         track.pack(side="left", padx=(12, 0))
@@ -81,10 +85,21 @@ class LiveTab(ttk.Frame):
                       "card out along it before matching — usually the better match. Untick "
                       "if the outline keeps landing on the wrong thing: the card is then read "
                       "once the whole picture holds still, and cut out roughly.")
+        self.trust_var = tk.BooleanVar(value=settings.get("live_trust_picture", False))
+        trust = ttk.Checkbutton(opts, text="Trust clear picture matches",
+                                variable=self.trust_var,
+                                command=lambda: folders.save_settings(
+                                    live_trust_picture=self.trust_var.get()))
+        trust.pack(side="left", padx=(12, 0))
+        ui.tip(trust, "When the card's picture matches one catalogue card very closely and no "
+                      "other comes near, take it without reading the card — about a second "
+                      "instead of several, and no request. Its language, printing and any "
+                      "grade are then not checked. Off until Review… shows the picture alone "
+                      "is reliable on your streams.")
         self.uk_var = tk.BooleanVar(value=settings.get("live_uk", True))
-        uk = ttk.Checkbutton(bar, text="eBay UK sold", variable=self.uk_var,
+        uk = ttk.Checkbutton(opts, text="eBay UK sold", variable=self.uk_var,
                              command=lambda: folders.save_settings(live_uk=self.uk_var.get()))
-        uk.pack(side="left", padx=(8, 0))
+        uk.pack(side="left", padx=(12, 0))
         ui.tip(uk, "Also look up recent eBay UK sales through Comp Finder (the Market page's "
                    "sign-in), priced by the same house rules. It arrives a little after the "
                    "reference prices.")
@@ -174,6 +189,7 @@ class LiveTab(ttk.Frame):
                                    snapshots=self.snap_var.get, uk=self.uk_var.get,
                                    track=self.track_var.get, on_sale=self.sold,
                                    modifiers=self.modifiers,
+                                   trust_picture=self.trust_var.get,
                                    on_sale_box=self._sale_box,
                                    sale_geometry=settings.get("live_sale_geometry"),
                                    sale_open=settings.get("live_sale_open", False),

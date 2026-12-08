@@ -133,6 +133,26 @@ class ResultPanel:
         self._chips(None)
         self.win.deiconify()
 
+    def show_early(self, quick):
+        """The best picture match, the moment it is found — before the card is read."""
+        card = quick["cards"][0]
+        sim = quick["hits"][0][2]
+        self.result = None
+        self._photos = []
+        self._pic(self.cat_pic, quick["short"][0][1])
+        self._pic(self.frame_pic, quick["card_img"])
+        num = card.number
+        if card.set_total and num.isdigit():
+            num = f"{num}/{card.set_total}"
+        self.name.configure(text=f"{card.name} {num} · {card.set_name}")
+        self.price.configure(text="Reading the card to confirm…", fg=ui.C["muted"])
+        self.lines.configure(text=f"Closest picture of {len(quick['hits'])} candidates "
+                                  f"(likeness {sim:.2f}).")
+        for c in self.findings.winfo_children():
+            c.destroy()
+        self._chips(None)
+        self.win.deiconify()
+
     def _chips(self, res):
         """The modifier buttons for a read card (none while nothing is read)."""
         for c in self.chips.winfo_children():
@@ -256,7 +276,7 @@ class LiveOverlay:
                  snapshots=lambda: True, uk=lambda: False, on_update=None, uk_price=None,
                  track=lambda: True, on_sale=None, sale_reader=None, sale_geometry=None,
                  sale_open=False, on_sale_box=None, modifiers=lambda: live.MODIFIERS,
-                 modify=None):
+                 modify=None, trust_picture=lambda: False):
         self.master = master
         self.game = game
         self.on_result = on_result
@@ -277,6 +297,7 @@ class LiveOverlay:
         self.on_sale_box = on_sale_box  # (open, geometry) the sale box opened / shut
         self.sale_box = None
         self.modify = modify or live.apply_modifiers    # (res, mods) re-search with them
+        self.trust_picture = trust_picture  # () -> take a clear picture match unread
         self.mod_queue = queue.Queue()
         self.mod_thread = None
         self.detector = live.StillDetector()
@@ -524,8 +545,12 @@ class LiveOverlay:
         game = self.game()
         detect = self.track()
 
+        trust = self.trust_picture()
+
         def work():
-            res = self.runner(img, game=game, quad=quad, detect=detect)
+            res = self.runner(img, game=game, quad=quad, detect=detect,
+                              early=lambda q: self.events.put(("early", q)),
+                              trust_picture=trust)
             if self.snapshots():
                 live.save_snapshot(res, img)
             want_uk = self.uk() and res.status in ("ok", "check", "not found") and res.title
@@ -544,6 +569,9 @@ class LiveOverlay:
         try:
             while True:
                 kind, res = self.events.get_nowait()
+                if kind == "early":
+                    self.panel.show_early(res)
+                    continue
                 if kind == "modified":
                     self.panel.update_uk(res)
                     if self.on_update:
