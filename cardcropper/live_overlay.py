@@ -57,12 +57,21 @@ def measure_scale(root):
         return 1.0
 
 
+TILE_BG = "#f4f6fb"
+TONES = {"main": "accent", "ok": "ok", "warn": "warn", "muted": "faint", "": "text"}
+
+
 class ResultPanel:
-    """The small always-on-top card beside the frame."""
+    """
+    The small always-on-top card beside the frame: the two pictures, the
+    card's name, the modifier buttons, then one small box per price source
+    (Cardmarket, TCGplayer, eBay UK sold, what it sold for), and below them
+    only what needs checking.
+    """
 
-    IMG = (104, 145)
-
+    IMG = (96, 134)
     CHIPS_PER_ROW = 4
+    TILES_PER_ROW = 2
 
     def __init__(self, master, on_more=None, on_modify=None, modifiers=lambda: live.MODIFIERS):
         self.on_more = on_more
@@ -70,6 +79,7 @@ class ResultPanel:
         self.modifiers = modifiers      # () -> the words offered
         self.result = None
         self.chip_labels = {}
+        self.tile_widgets = []          # [(source, value label)], for tests and redraws
         self._photos = []
         w = self.win = tk.Toplevel(master)
         w.withdraw()
@@ -79,57 +89,115 @@ class ResultPanel:
         except tk.TclError:
             pass
         w.configure(bg=ui.C["border"])
-        body = self.body = tk.Frame(w, bg=ui.C["surface"], padx=10, pady=8)
+        bg = ui.C["surface"]
+        body = self.body = tk.Frame(w, bg=bg, padx=10, pady=8)
         body.pack(fill="both", expand=True, padx=1, pady=1)
+        font = self.font = ui._family() if hasattr(ui, "_family") else "Segoe UI"
+        inner = PANEL_W - 22
 
-        pics = tk.Frame(body, bg=ui.C["surface"])
+        pics = tk.Frame(body, bg=bg)
         pics.pack(anchor="w")
-        self.cat_pic = tk.Label(pics, bg=ui.C["surface"])
+        self.cat_pic = tk.Label(pics, bg=bg)
         self.cat_pic.pack(side="left")
-        self.frame_pic = tk.Label(pics, bg=ui.C["surface"])
+        self.frame_pic = tk.Label(pics, bg=bg)
         self.frame_pic.pack(side="left", padx=(6, 0))
+        self.status = tk.Label(pics, bg=bg, fg=ui.C["faint"], font=(font, 8), anchor="nw",
+                               justify="left", wraplength=inner - 2 * self.IMG[0] - 16)
+        self.status.pack(side="left", fill="y", padx=(8, 0))
 
-        font = ui._family() if hasattr(ui, "_family") else "Segoe UI"
-        self.name = tk.Label(body, bg=ui.C["surface"], fg=ui.C["text"], anchor="w",
-                             justify="left", wraplength=PANEL_W - 24,
-                             font=(font, 11, "bold"))
+        self.name = tk.Label(body, bg=bg, fg=ui.C["text"], anchor="w", justify="left",
+                             wraplength=inner, font=(font, 11, "bold"))
         self.name.pack(fill="x", pady=(6, 0))
-        # Modifiers: what cannot be seen through a stream, added by hand.
-        self.chips = tk.Frame(body, bg=ui.C["surface"])
+        self.chips = tk.Frame(body, bg=bg)
         self.chips.pack(fill="x", pady=(4, 0))
-        self.price = tk.Label(body, bg=ui.C["surface"], fg=ui.C["accent"], anchor="w",
-                              justify="left", wraplength=PANEL_W - 24, font=(font, 13, "bold"))
-        self.price.pack(fill="x", pady=(2, 0))
-        self.lines = tk.Label(body, bg=ui.C["surface"], fg=ui.C["muted"], anchor="w",
-                              justify="left", wraplength=PANEL_W - 24, font=(font, 9))
-        self.lines.pack(fill="x")
-        self.findings = tk.Frame(body, bg=ui.C["surface"])
-        self.findings.pack(fill="x", pady=(4, 0))
-        self.caveat = tk.Label(body, text=live.CAVEAT, bg=ui.C["surface"], fg=ui.C["faint"],
-                               anchor="w", justify="left", wraplength=PANEL_W - 24,
-                               font=(font, 8))
-        self.caveat.pack(fill="x", pady=(4, 0))
-        btns = tk.Frame(body, bg=ui.C["surface"])
+        # A transient line: "Reading the card to confirm…", "Looking it up again…".
+        self.price = tk.Label(body, bg=bg, fg=ui.C["muted"], anchor="w", justify="left",
+                              wraplength=inner, font=(font, 9))
+        self.price.pack(fill="x")
+        self.tiles = tk.Frame(body, bg=bg)
+        self.tiles.pack(fill="x", pady=(4, 0))
+        for c in range(self.TILES_PER_ROW):
+            self.tiles.columnconfigure(c, weight=1, uniform="tile")
+        self.lines = tk.Label(body, bg=bg, fg=ui.C["faint"], anchor="w", justify="left",
+                              wraplength=inner, font=(font, 8))
+        self.lines.pack(fill="x", pady=(4, 0))
+        self.findings = tk.Frame(body, bg=bg)
+        self.findings.pack(fill="x", pady=(2, 0))
+        btns = tk.Frame(body, bg=bg)
         btns.pack(fill="x", pady=(6, 0))
         self.ebay = ttk_button(btns, "eBay sold ↗", self.open_ebay)
         self.ebay.pack(side="left")
         self.more = ttk_button(btns, "In CardCropper…", self._more)
         self.more.pack(side="left", padx=(6, 0))
-        self.font = font
+        self.caveat = tk.Label(btns, text="ⓘ", bg=bg, fg=ui.C["faint"], font=(font, 10),
+                               cursor="question_arrow")
+        self.caveat.pack(side="right")
+        ui.tip(self.caveat, live.CAVEAT)
 
     def place(self, x, y):
         self.win.geometry(f"+{int(x)}+{int(y)}")
+
+    # ------------------------------------------------------------ pieces
+
+    def _clear(self, frame):
+        for c in frame.winfo_children():
+            c.destroy()
+
+    def _pic(self, label, im):
+        if im is None:
+            label.configure(image="")
+            return
+        im = im.convert("RGB").copy()
+        im.thumbnail(self.IMG, Image.LANCZOS)
+        ph = ImageTk.PhotoImage(im)
+        self._photos.append(ph)
+        label.configure(image=ph)
+
+    def _tiles(self, tiles):
+        """One small box per price source, two to a row."""
+        self._clear(self.tiles)
+        self.tile_widgets = []
+        for n, t in enumerate(tiles):
+            box = tk.Frame(self.tiles, bg=TILE_BG, highlightthickness=1,
+                           highlightbackground=ui.C["border"], padx=7, pady=4)
+            box.grid(row=n // self.TILES_PER_ROW, column=n % self.TILES_PER_ROW, sticky="nsew",
+                     padx=(0 if n % self.TILES_PER_ROW == 0 else 3,
+                           3 if n % self.TILES_PER_ROW == 0 else 0), pady=(0, 6))
+            tk.Label(box, text=t["source"].upper(), bg=TILE_BG, fg=ui.C["faint"],
+                     font=(self.font, 7, "bold"), anchor="w").pack(fill="x")
+            value = tk.Label(box, text=t["value"], bg=TILE_BG,
+                             fg=ui.C[TONES.get(t.get("tone", ""), "text")],
+                             font=(self.font, 13, "bold"), anchor="w")
+            value.pack(fill="x")
+            if t.get("sub"):
+                tk.Label(box, text=t["sub"], bg=TILE_BG, fg=ui.C["muted"], font=(self.font, 7),
+                         anchor="w", justify="left",
+                         wraplength=(PANEL_W - 22) // self.TILES_PER_ROW - 20).pack(fill="x")
+            self.tile_widgets.append((t["source"], value))
+
+    def _findings(self, findings, limit=3):
+        self._clear(self.findings)
+        colours = {"warn": ui.C["warn"], "ok": ui.C["ok"], "note": ui.C["muted"]}
+        for f in findings[:limit]:
+            level = getattr(f, "level", "note")
+            tk.Label(self.findings, text=("⚠ " if level == "warn" else "• ") + str(f),
+                     bg=ui.C["surface"], fg=colours.get(level, ui.C["muted"]), anchor="w",
+                     justify="left", wraplength=PANEL_W - 22,
+                     font=(self.font, 8)).pack(fill="x")
+
+    # ------------------------------------------------------------ states
 
     def show_text(self, title, text=""):
         self.result = None
         self._photos = []
         self.cat_pic.configure(image="")
         self.frame_pic.configure(image="")
+        self.status.configure(text="")
         self.name.configure(text=title)
         self.price.configure(text="")
         self.lines.configure(text=text)
-        for c in self.findings.winfo_children():
-            c.destroy()
+        self._tiles([])
+        self._findings([])
         self._chips(None)
         self.win.deiconify()
 
@@ -145,24 +213,68 @@ class ResultPanel:
         if card.set_total and num.isdigit():
             num = f"{num}/{card.set_total}"
         self.name.configure(text=f"{card.name} {num} · {card.set_name}")
+        self.status.configure(text=f"Closest picture\nlikeness {sim:.2f}\n"
+                                   f"of {len(quick['hits'])} candidates")
         self.price.configure(text="Reading the card to confirm…", fg=ui.C["muted"])
-        self.lines.configure(text=f"Closest picture of {len(quick['hits'])} candidates "
-                                  f"(likeness {sim:.2f}).")
-        for c in self.findings.winfo_children():
-            c.destroy()
+        self.lines.configure(text="")
+        self._tiles([])
+        self._findings([])
         self._chips(None)
+        self.win.deiconify()
+
+    def show(self, res):
+        self.result = res
+        self._photos = []
+        self._pic(self.cat_pic, res.image)
+        self._pic(self.frame_pic, res.frame)
+        r = res.reading or {}
+        self.price.configure(text="")
+        if res.status == "error":
+            self.name.configure(text="Could not read the card")
+            self.status.configure(text="")
+            self.lines.configure(text=res.error[:300])
+            self._tiles([])
+        elif res.status == "no card":
+            self.name.configure(text="No card in view")
+            self.status.configure(text="")
+            self.lines.configure(text="Hold a card still inside the frame, or press ⟳.")
+            self._tiles([])
+        else:
+            self.name.configure(text=res.label)
+            words = {"ok": ("✓ matched", ui.C["ok"]), "check": ("⚠ check", ui.C["warn"]),
+                     "not found": ("not in the catalogue", ui.C["warn"]),
+                     "unsupported": ("no catalogue", ui.C["muted"])}
+            word, colour = words.get(res.status, (res.status, ui.C["muted"]))
+            facts = [word]
+            if res.score is not None:
+                facts.append(f"likeness {res.score:.2f}")
+            facts.append(f"{res.seconds:.1f}s · {res.when}")
+            self.status.configure(text="\n".join(facts), fg=colour)
+            tiles = live.price_tiles(res)
+            self._tiles(tiles)
+            meta = []
+            if res.modifiers:
+                meta.append(f"Searched as: {res.title}")
+            elif r.get("printing") and r["printing"] != "unknown":
+                meta.append(f"Read as {r['printing']}")
+            if not tiles:
+                meta.append("No price found for it.")
+            self.lines.configure(text="\n".join(meta))
+        self._findings(res.findings)
+        self._chips(res)
+        self.ebay.configure(state="normal" if res.ebay_url else "disabled")
+        self.more.configure(state="normal" if self.on_more and res.status not in
+                            ("error", "no card") else "disabled")
         self.win.deiconify()
 
     def _chips(self, res):
         """The modifier buttons for a read card (none while nothing is read)."""
-        for c in self.chips.winfo_children():
-            c.destroy()
+        self._clear(self.chips)
         self.chip_labels = {}
         if res is None or self.on_modify is None or res.status in ("error", "no card"):
             return
         on = {m.casefold() for m in res.modifiers}
-        words = list(dict.fromkeys(list(self.modifiers()) +
-                                   [m for m in res.modifiers]))   # one typed elsewhere too
+        words = list(dict.fromkeys(list(self.modifiers()) + list(res.modifiers)))
         for n, word in enumerate(words):
             sel = word.casefold() in on
             lbl = tk.Label(self.chips, text=("✓ " if sel else "") + word, cursor="hand2",
@@ -185,60 +297,6 @@ class ResultPanel:
         self._chips(res)
         self.price.configure(text="Looking it up again…", fg=ui.C["muted"])
         self.on_modify(res, mods)
-
-    def _pic(self, label, im):
-        if im is None:
-            label.configure(image="")
-            return
-        im = im.convert("RGB").copy()
-        im.thumbnail(self.IMG, Image.LANCZOS)
-        ph = ImageTk.PhotoImage(im)
-        self._photos.append(ph)
-        label.configure(image=ph)
-
-    def show(self, res):
-        self.result = res
-        self._photos = []
-        self._pic(self.cat_pic, res.image)
-        self._pic(self.frame_pic, res.frame)
-        r = res.reading or {}
-        if res.status == "error":
-            self.name.configure(text="Could not read the card")
-            self.price.configure(text="")
-            self.lines.configure(text=res.error[:300])
-        elif res.status == "no card":
-            self.name.configure(text="No card in view")
-            self.price.configure(text="")
-            self.lines.configure(text="Hold a card still inside the frame, or press ⟳.")
-        else:
-            self.name.configure(text=res.label)
-            self.price.configure(text=res.headline,
-                                 fg=ui.C["accent"] if res.status == "ok" else ui.C["warn"])
-            extra = list(res.lines)
-            if r.get("printing") and r["printing"] != "unknown":
-                extra.insert(0, f"Read as: {r['printing']}")
-            if res.modifiers:
-                extra.insert(0, f"Searched as: {res.title}")
-            extra.append(f"{res.seconds:.1f}s · {res.when}"
-                         + (f" · picture match {res.score:.2f}" if res.score is not None
-                            else ""))
-            uk = live.uk_line(res.uk)
-            if uk:
-                extra.insert(0, uk)
-            self.lines.configure(text="\n".join(extra))
-        for c in self.findings.winfo_children():
-            c.destroy()
-        colours = {"warn": ui.C["warn"], "ok": ui.C["ok"], "note": ui.C["muted"]}
-        for f in res.findings[:5]:
-            tk.Label(self.findings, text=("⚠ " if getattr(f, "level", "") == "warn" else "• ")
-                     + str(f), bg=ui.C["surface"], anchor="w", justify="left",
-                     fg=colours.get(getattr(f, "level", "note"), ui.C["muted"]),
-                     wraplength=PANEL_W - 24, font=(self.font, 9)).pack(fill="x")
-        self._chips(res)
-        self.ebay.configure(state="normal" if res.ebay_url else "disabled")
-        self.more.configure(state="normal" if self.on_more and res.status not in
-                            ("error", "no card") else "disabled")
-        self.win.deiconify()
 
     def update_uk(self, res):
         """The eBay UK sold price arrived for the card shown: show it again."""

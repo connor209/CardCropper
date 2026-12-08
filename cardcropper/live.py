@@ -438,6 +438,7 @@ class Result:
     mod_findings: list = field(default_factory=list)  # the notes those words added
     set_aside: list = field(default_factory=list)   # notes a chosen printing answers
     timings: dict = field(default_factory=dict)     # seconds each step took
+    cm: dict = None                 # Cardmarket's prices (cardmarket.price_for), for the tiles
     candidates: int = 0
     headline: str = ""              # the one line of prices that matters
     lines: list = field(default_factory=list)       # further price lines
@@ -541,6 +542,83 @@ def cardmarket_headline(found):
                 else ""
             return f"€{v:.2f} Cardmarket{what} {label.lower()}"
     return ""
+
+
+def _tcg_pick(card, printing):
+    """(label, USD) of the TCGplayer price for the printing asked for, else the first; and how many."""
+    m = (card.prices or {}).get("TCGplayer market (USD)") if card is not None else None
+    if not isinstance(m, dict) or not m:
+        return None, None, 0
+    want = (printing or "").lower()
+    items = sorted(m.items(), key=lambda kv: (not want or want not in kv[0].lower(), kv[0]))
+    return items[0][0], items[0][1], len(items)
+
+
+def price_tiles(res):
+    """
+    The prices beside the overlay, one small box per source:
+    [{"source", "value", "sub", "tone"}] — tone "main" (the reference to go
+    by), "ok", "warn", "muted" or "". Built from what the Result holds, so a
+    UK price or a sale that arrives later just redraws them.
+    """
+    tiles = []
+    card, cm = res.card, res.cm
+    r = res.reading or {}
+    printing = (" ".join(m for m in res.modifiers if m.casefold() in PRINTING_WORDS)
+                or PRINT_QUERY.get(r.get("printing", ""), ""))
+    if cm and cm.get("range"):
+        lo, hi = cm["range"]
+        tiles.append({"source": "Cardmarket", "value": f"€{lo:.2f}–{hi:.2f}",
+                      "sub": "rarity not known", "tone": "warn"})
+    elif cm and any(v for _, v in cm.get("prices") or []):
+        figures = [(label, v) for label, v in cm.get("prices") or [] if v]
+        label, v = figures[0]
+        sub = label.lower()
+        if cm.get("print") and cm["print"] != "Normal":
+            sub = f"{cm['print']} · {sub}"
+        if len(figures) > 1:
+            sub += f" · {figures[1][0].lower().replace('-day average', 'd avg')} €{figures[1][1]:.2f}"
+        tiles.append({"source": "Cardmarket", "value": f"€{v:.2f}", "sub": sub,
+                      "tone": "main" if cm.get("sure", True) and not cm.get("approx")
+                      else "warn"})
+    elif card is not None and catalog.ref_price(card):
+        tiles.append({"source": "Reference", "value": str(catalog.ref_price(card)),
+                      "sub": "catalogue", "tone": "main"})
+    label, usd, n = _tcg_pick(card, printing)
+    if usd:
+        tiles.append({"source": "TCGplayer", "value": f"${usd:.2f}",
+                      "sub": label + (f" · +{n - 1} more" if n > 1 else ""), "tone": ""})
+    uk = res.uk or {}
+    if uk.get("pending"):
+        tiles.append({"source": "eBay UK sold", "value": "…", "sub": "looking", "tone": "muted"})
+    elif uk.get("error"):
+        short = "sign in on Market" if "sign in" in uk["error"] else "unavailable"
+        tiles.append({"source": "eBay UK sold", "value": "—", "sub": short, "tone": "muted"})
+    elif "n" in uk and not uk["n"]:
+        tiles.append({"source": "eBay UK sold", "value": "none", "sub": "no matching sales",
+                      "tone": "muted"})
+    elif uk.get("price") is not None:
+        sub = f"{uk['n']} sale{'s' if uk['n'] != 1 else ''}"
+        if uk["n"] > 1 and uk.get("low") is not None and uk.get("high") is not None:
+            sub += f" · £{uk['low']:.2f}–{uk['high']:.2f}"
+        tiles.append({"source": "eBay UK sold", "value": f"£{uk['price']:.2f}", "sub": sub,
+                      "tone": "ok"})
+    sold = res.sold or {}
+    if sold:
+        if sold.get("outcome") == "unsold":
+            tiles.append({"source": "This stream", "value": "unsold",
+                          "sub": sold.get("lot", ""), "tone": "muted"})
+        else:
+            cur = sold.get("currency") or "£"
+            bits = [sold.get("lot", "")]
+            if sold.get("postage"):
+                bits.append(f"+ {money(sold['postage'], cur)} post")
+            if sold.get("outcome") == "ended":
+                bits.append("end missed")
+            tiles.append({"source": "Sold for", "value": money(sold.get("price"), cur),
+                          "sub": " ".join(b for b in bits if b),
+                          "tone": "warn" if sold.get("outcome") == "ended" else "ok"})
+    return tiles
 
 
 # ---------------------------------------------------------------- every printing
@@ -1125,6 +1203,7 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
 
     # Prices: what is already on hand, nothing slow.
     cm = early.result() if best is short[0][0] else price(best)
+    res.cm = cm
     timed("price")
     head = cardmarket_headline(cm)
     tcg = tcg_line(best, printing_label or reading.get("printing", ""))
@@ -1231,6 +1310,7 @@ def apply_modifiers(res, mods, get=None, price_for=None):
             cm = price_for(card, get=get, printing=claimed)
         except Exception:                                   # noqa: BLE001
             cm = None
+        res.cm = cm
         head = cardmarket_headline(cm)
         tcg = tcg_line(card, " ".join(printing) or read_as or reading.get("printing", ""))
         ref = catalog.ref_price(card)

@@ -1120,7 +1120,9 @@ def window_checks(work):
         page.preview.hide()
         check(page.preview.win is None, "and it goes again")
         check(page.tv.set(first, "uk") == "£11.00 (2)", page.tv.set(first, "uk"))
-        check("eBay UK sold: £11.00" in ov.panel.lines.cget("text"), ov.panel.lines.cget("text"))
+        tiles = {src: lbl.cget("text") for src, lbl in ov.panel.tile_widgets}
+        check(tiles.get("eBay UK sold") == "£11.00" and tiles.get("Cardmarket") == "€14.44",
+              ("a box per price source", tiles))
         with open(os.path.join(work, live.HISTORY_FILE), encoding="utf-8") as fh:
             hist = fh.read().splitlines()
         check(len(hist) == 3 and "£11.00" in hist[1], (len(hist), hist[-1][:60]))
