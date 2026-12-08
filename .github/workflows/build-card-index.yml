@@ -1,9 +1,11 @@
 name: Build card index
 
 # The picture index Live lookup searches (cardcropper/card_index.py): every
-# English Pokémon card's catalogue picture, fingerprinted, in one small file.
+# English Pokémon card's catalogue picture, fingerprinted, in one small file —
+# and every card's details beside it, so a card is found by name without
+# waiting on pokemontcg.io.
 # Published as the "card-index" release, which the app downloads and checks
-# for a newer copy weekly. Rebuilt monthly to pick up new sets, or by hand.
+# for a newer copy weekly. Rebuilt weekly to pick up new sets, or by hand.
 #
 # A pre-release, never "latest": the app's updater takes the latest release
 # as the newest build of the app (cardcropper/updater.py), and a pre-release
@@ -19,7 +21,7 @@ on:
       - "cardcropper/card_index.py"
       - ".github/workflows/build-card-index.yml"
   schedule:
-    - cron: "17 4 3 * *"        # 04:17 UTC on the 3rd of each month
+    - cron: "17 4 * * 1"        # 04:17 UTC every Monday, to pick up new sets soon
 
 permissions:
   contents: read
@@ -50,12 +52,14 @@ jobs:
           restore-keys: card-index-images-
 
       - name: Build the index
-        run: python tools/build_card_index.py --out card-index-pokemon.npz --images card-index-images
+        run: python tools/build_card_index.py --out card-index-pokemon.npz --data card-data-pokemon.json.gz --images card-index-images
 
       - uses: actions/upload-artifact@v4
         with:
           name: card-index
-          path: card-index-pokemon.npz
+          path: |
+            card-index-pokemon.npz
+            card-data-pokemon.json.gz
           if-no-files-found: error
 
   release:
@@ -74,7 +78,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete card-index --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
-          gh release create card-index card-index-pokemon.npz \
+          gh release create card-index card-index-pokemon.npz card-data-pokemon.json.gz \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --prerelease \
             --title "Card picture index" \
             --notes "The picture index Live lookup downloads by itself. Not an app build — the app is in the latest release."

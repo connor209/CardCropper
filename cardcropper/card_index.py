@@ -20,6 +20,8 @@ Two uses (live.py):
 """
 
 import atexit
+import gzip
+import json
 import os
 import threading
 import time
@@ -35,6 +37,11 @@ EXTRAS_FILE = "card-index-extras.npz"
 RELEASE_TAG = "card-index"
 INDEX_URL = ("https://github.com/connor209/CardCropper/releases/download/"
              f"{RELEASE_TAG}/{INDEX_FILE}")
+#: Every card's details (name, number, set, HP, attacks, pictures), published
+#: beside the index: printings are found by name here, in milliseconds,
+#: instead of asking pokemontcg.io — which fails a good part of the time.
+DATA_FILE = "card-data-pokemon.json.gz"
+DATA_URL = INDEX_URL.rsplit("/", 1)[0] + "/" + DATA_FILE
 #: A fingerprint's parts (catalog.fingerprint): pHash of the card, of the art, art colours.
 HASH_BITS = 63
 HIST = 64
@@ -232,8 +239,8 @@ def extras_path():
     return os.path.join(folder(), EXTRAS_FILE)
 
 
-def download(url=INDEX_URL, path=None, opener=None, timeout=120):
-    """Fetch the published index to the app's folder. Returns its path."""
+def download(url=INDEX_URL, path=None, opener=None, timeout=120, check=None):
+    """Fetch a published file (the index by default) to the app's folder. Returns its path."""
     path = path or index_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     req = urllib.request.Request(url, headers={"User-Agent": catalog.USER_AGENT})
@@ -242,9 +249,80 @@ def download(url=INDEX_URL, path=None, opener=None, timeout=120):
     tmp = path + ".part"
     with open(tmp, "wb") as fh:
         fh.write(data)
-    Index.load(tmp)                     # a broken or wrong-version file is not kept
+    try:
+        (check or Index.load)(tmp)      # a broken or wrong-version file is not kept
+    except Exception:
+        os.remove(tmp)
+        raise
     os.replace(tmp, path)
     return path
+
+
+def data_path():
+    return os.path.join(folder(), DATA_FILE)
+
+
+class CardData:
+    """Every card's details, by id and by name: pokemontcg.io's answers, kept locally."""
+
+    def __init__(self, rows, built=""):
+        self.by_id = {r["id"]: r for r in rows}
+        self.by_name = {}
+        for r in rows:
+            self.by_name.setdefault(r.get("name", "").casefold(), []).append(r)
+        self.built = built
+
+    def __len__(self):
+        return len(self.by_id)
+
+    @classmethod
+    def load(cls, path):
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            d = json.load(fh)
+        if d.get("version") != 1 or not isinstance(d.get("cards"), list):
+            raise ValueError("not a card data file")
+        return cls(d["cards"], d.get("built", ""))
+
+    def named(self, name):
+        """Every card of exactly this name; failing that, those whose name starts with it."""
+        want = (name or "").casefold().strip()
+        if not want:
+            return []
+        rows = self.by_name.get(want)
+        if rows:
+            return list(rows)
+        return [r for n, rs in self.by_name.items() if n.startswith(want) for r in rs]
+
+    def ids(self, ids):
+        return [self.by_id[i] for i in ids if i in self.by_id]
+
+
+_data = None
+_data_lock = threading.Lock()
+
+
+def card_data(fetch=None):
+    """The card details the app searches by name, or None when there are none yet."""
+    global _data
+    fetch = AUTO_FETCH if fetch is None else fetch
+    with _data_lock:
+        if _data is not None:
+            return _data or None
+        path = data_path()
+        stale = not os.path.exists(path) or time.time() - os.path.getmtime(path) > CHECK_EVERY
+        if fetch and stale:
+            try:
+                download(DATA_URL, path, check=CardData.load)
+            except Exception:                               # noqa: BLE001
+                if os.path.exists(path):
+                    os.utime(path)
+        if not os.path.exists(path) and not fetch:
+            return None                     # not downloaded yet: look again next time
+        try:
+            _data = CardData.load(path)
+        except (OSError, ValueError, EOFError):
+            _data = False                   # broken, or none to be had: ask the API
+        return _data or None
 
 
 def current(fetch=None):
@@ -287,12 +365,13 @@ def current(fetch=None):
 
 
 def reset():
-    """Forget the loaded index (tests; after a download)."""
-    global _loaded, _dirty, _extras_index
+    """Forget the loaded index and card details (tests; after a download)."""
+    global _loaded, _dirty, _extras_index, _data
     with _loaded_lock:
         _loaded = None
         _extras_index = None
         _dirty = 0
+    _data = None
 
 
 def learn(card, img, save_every=20):
@@ -384,6 +463,10 @@ def describe(idx=None):
         return ""
     if not len(idx):
         return "Picture index: not downloaded yet — cards are matched by name, then picture."
+    if _data:
+        return (f"Picture index: {len(idx):,} cards" +
+                (f" (built {idx.meta.get('built')})" if idx.meta.get("built") else "") +
+                f"; card details for {len(_data):,} kept on this machine.")
     built = idx.meta.get("built", "")
     return (f"Picture index: {len(idx):,} cards" + (f" (built {built})" if built else "")
             + ".")

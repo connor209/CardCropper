@@ -1121,7 +1121,7 @@ the card reads better. Clicks inside the frame go through to the stream.
   catalogue picture is fingerprinted once into an index of about 3 MB, which
   the app downloads by itself the first time the overlay opens (and checks
   for a newer copy weekly; the "Build card index" workflow rebuilds it
-  monthly). With it, all of a name's printings are compared with the frame
+  weekly). With it, all of a name's printings are compared with the frame
   without downloading their pictures — only the 16 on the sheet are fetched —
   and when the name is misread or cannot be read at all, the closest pictures
   in the whole catalogue are the candidates ("Found by its picture — check
@@ -1177,6 +1177,14 @@ is taken without reading the card at all — about a second, no request — but
 then its language, printing and any grade are not checked. Turn it on once
 Review… shows the picture alone is reliable on your streams. Review… shows
 how long each step of every read took.
+
+**Not waiting on pokemontcg.io.** Every English card's details (name,
+number, set, HP, attacks, pictures — 0.8 MB) are published beside the
+picture index and kept on this machine, so a card's printings are found in
+milliseconds whether or not pokemontcg.io is answering (in testing it failed
+more than half its requests). pokemontcg.io is still asked alongside, for up
+to a second and a half, for its TCGplayer prices and any card newer than the
+details; the index and details are rebuilt weekly.
 
 **It learns your streams.** Marking a read **right** in Review… keeps the
 card as it looked on the stream as another picture of it (up to eight per

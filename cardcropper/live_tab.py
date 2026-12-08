@@ -201,7 +201,8 @@ class LiveTab(ttk.Frame):
         import threading
         from . import card_index
 
-        t = threading.Thread(target=card_index.current, daemon=True)
+        t = threading.Thread(target=lambda: (card_index.current(), card_index.card_data()),
+                             daemon=True)
         t.start()
 
         def check():                        # Tk only from its own thread: look back later

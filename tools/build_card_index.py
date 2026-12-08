@@ -12,6 +12,7 @@ publishes the result as a release file the app downloads.
 
 import argparse
 import concurrent.futures as cf
+import gzip
 import json
 import os
 import sys
@@ -43,8 +44,43 @@ def get(url, tries=4):
 def all_cards(workers=16):
     sets = json.loads(get(f"{DATA}/sets/en.json"))
     with cf.ThreadPoolExecutor(workers) as ex:
-        lists = ex.map(lambda s: json.loads(get(f"{DATA}/cards/en/{s['id']}.json")), sets)
-        return [c for cs in lists for c in cs], sets
+        lists = list(ex.map(lambda s: json.loads(get(f"{DATA}/cards/en/{s['id']}.json")), sets))
+    for s, cs in zip(sets, lists):          # each card knows its set
+        for c in cs:
+            c["_set"] = s["id"]
+    return [c for cs in lists for c in cs], sets
+
+
+#: What is kept of each card for Live lookup to find printings without
+#: pokemontcg.io: the fields catalog.normalise_pokemon and live's printing
+#: comparison read, in the API's own shape (the set inside the card).
+SET_FIELDS = ("id", "name", "series", "printedTotal", "total", "releaseDate")
+
+
+def card_record(card, set_):
+    return {
+        "id": card["id"], "name": card.get("name", ""), "number": card.get("number", ""),
+        "rarity": card.get("rarity", ""), "hp": card.get("hp", ""),
+        "supertype": card.get("supertype", ""), "artist": card.get("artist", ""),
+        "attacks": [{"name": a.get("name", "")} for a in card.get("attacks") or []],
+        "abilities": [{"name": a.get("name", "")} for a in card.get("abilities") or []],
+        "images": {k: v for k, v in (card.get("images") or {}).items()
+                   if k in ("small", "large")},
+        "set": {k: set_.get(k) for k in SET_FIELDS if set_.get(k) is not None},
+    }
+
+
+def save_data(cards, sets, path):
+    """Every card's details, gzipped JSON — about 1 MB."""
+    by_id = {s["id"]: s for s in sets}
+    rows = [card_record(c, by_id.get(c.get("_set") or c["id"].rsplit("-", 1)[0], {}))
+            for c in cards]
+    tmp = path + ".part"
+    with gzip.open(tmp, "wt", encoding="utf-8") as fh:
+        json.dump({"version": 1, "built": time.strftime("%Y-%m-%d"), "cards": rows}, fh,
+                  separators=(",", ":"), ensure_ascii=False)
+    os.replace(tmp, path)
+    return len(rows)
 
 
 def picture(card, folder):
@@ -65,6 +101,8 @@ def picture(card, folder):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=card_index.INDEX_FILE)
+    ap.add_argument("--data", default=card_index.DATA_FILE,
+                    help="where to write every card's details (gzipped JSON)")
     ap.add_argument("--images", default="card-index-images")
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--limit", type=int, default=0, help="first N cards only (testing)")
@@ -75,6 +113,7 @@ def main(argv=None):
     if a.limit:
         cards = cards[:a.limit]
     print(f"{len(cards)} cards in {len(sets)} sets", flush=True)
+    print(f"{save_data(cards, sets, a.data)} cards' details saved to {a.data}", flush=True)
 
     def one(card):
         try:

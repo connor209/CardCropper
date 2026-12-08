@@ -566,6 +566,64 @@ def sighting_checks(work):
         ci.reset()
 
 
+def card_data_checks(work):
+    """Printings found from the details on this machine while pokemontcg.io is failing."""
+    import gzip
+    import time as _t
+    from cardcropper import card_index as ci
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
+        __file__))), "tools"))
+    import build_card_index as builder
+    # The builder's file, as the app reads it.
+    raw = [dict(p, _set=p["set"]["id"]) for p in PRINTINGS + [RAICHU]]
+    for r in raw:
+        r.pop("set")
+    sets = [p["set"] for p in PRINTINGS + [RAICHU]]
+    path = os.path.join(work, "card-data.json.gz")
+    check(builder.save_data(raw, sets, path) == 6, "six cards saved")
+    data = ci.CardData.load(path)
+    check(len(data.named("pikachu")) == 5 and data.named("Rai")[0]["id"] == "raichu-1",
+          "by name, and by the start of one")
+    rec = data.ids(["set3-25"])[0]
+    check(rec["set"]["name"] and rec["hp"] == "60" and rec["attacks"][0]["name"], rec)
+    with gzip.open(path + "x", "wt") as fh:
+        fh.write("{}")
+    try:
+        ci.CardData.load(path + "x")
+        check(False, "a broken file is refused")
+    except ValueError:
+        pass
+
+    def down(url, headers):
+        raise OSError("502 Bad Gateway")
+    ci.reset()
+    ci._data = data
+    catalog.set_cache_dir(os.path.join(work, "cache-down"))
+    try:
+        t0 = _t.monotonic()
+        cards, extras = live.pokemon_printings("Pikachu", get=down)
+        check(len(cards) == 5 and cards[0].id == "set3-25" and extras["set2-25"]["hp"] == "70",
+              [c.id for c in cards])
+        check(_t.monotonic() - t0 < 1.0, "the API's failure is not waited for")
+        got, _ = live.pokemon_by_ids(["set4-25", "raichu-1"], get=down)
+        check([c.id for c in got] == ["set4-25", "raichu-1"], [c.id for c in got])
+        found, _, err = live.candidates(pika_reading(number="", set=""), "pokemon", get=down)
+        check(len(found) == 5 and not err, (len(found), err))
+
+        # The API up: its fuller answer (prices) is used where it comes in time.
+        priced = [dict(p, tcgplayer={"prices": {"holofoil": {"market": 99.0}}})
+                  for p in PRINTINGS]
+        cards, _ = live.pokemon_printings(
+            "Pikachu", get=lambda url, h: {"data": priced})
+        check(all(c.printings == ["Holo"] for c in cards), [c.printings for c in cards])
+        # A name the details lack (a newer card): the API, as before.
+        check(live.pokemon_printings("Mew", get=lambda u, h: {"data": [RAICHU]})[0][0].id
+              == "raichu-1", "asked the API for what is not on hand")
+    finally:
+        ci.reset()
+        catalog.set_cache_dir(os.path.join(work, "cache-printings"))
+
+
 def pick_run_checks():
     load = ART.__getitem__
     c = SeqClient('{"card_visible": true, "game": "pokemon", "name": "Pikachu", "hp": "HP 80",'
@@ -1156,6 +1214,7 @@ def main():
         pick_run_checks()
         quick_checks()
         sighting_checks(work)
+        card_data_checks(work)
         detector_card_checks()
         key_checks(work)
         window_checks(work)

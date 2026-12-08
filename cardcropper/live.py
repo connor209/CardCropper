@@ -39,6 +39,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -535,37 +536,94 @@ SHEET_SIZE = 16
 MAX_PRINTINGS = 400
 
 
-def pokemon_printings(name, get=None):
-    """
-    Every English printing of a Pokémon card name from pokemontcg.io, newest
-    first: ([CatalogCard], {id: {hp, attacks, artist}}). The exact name
-    first ("Pikachu", not "Pikachu VMAX"); the prefix if that finds nothing.
-    Raises when the catalogue cannot be reached.
-    """
-    headers = {}
+#: How long pokemontcg.io is waited for when the card's details are already on
+#: hand: only its prices and any card newer than the details are missed.
+API_WAIT = 1.5
+
+
+def _card_data():
+    try:
+        from . import card_index
+        return card_index.card_data(fetch=False)
+    except Exception:                                       # noqa: BLE001
+        return None
+
+
+def _to_cards(rows):
+    """pokemontcg.io-shaped cards → ([CatalogCard], {id: {hp, attacks, artist}})."""
+    cards, extras = [], {}
+    for d in rows:
+        c = catalog.normalise_pokemon(d)
+        cards.append(c)
+        extras[c.id] = {
+            "hp": str(d.get("hp") or ""),
+            "attacks": [a.get("name", "") for a in (d.get("attacks") or [])]
+            + [a.get("name", "") for a in (d.get("abilities") or [])],
+            "artist": d.get("artist") or ""}
+    return cards, extras
+
+
+def _merged(local, api):
+    """The local details, with the API's fuller answer (it has prices) where it came."""
+    by_id = {d["id"]: d for d in local}
+    for d in api or ():
+        by_id[d.get("id")] = d
+    return list(by_id.values())
+
+
+def _beside(fn, wait):
+    """fn() if it answers within `wait` seconds, else None (it carries on, and is cached)."""
+    box = {}
+
+    def go():
+        try:
+            box["v"] = fn()
+        except Exception:                                   # noqa: BLE001
+            pass
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(wait)
+    return box.get("v")
+
+
+def _api_headers():
     key = os.environ.get("POKEMONTCG_API_KEY", "").strip()
-    if key:
-        headers["X-Api-Key"] = key
+    return {"X-Api-Key": key} if key else {}
+
+
+def _api_printings(name, get=None):
     clean = catalog._q(name).lower()
     for q in (f'name:"{clean}"', f'name:"{clean}*"'):
         url = catalog.POKEMON_API + "?" + urllib.parse.urlencode(
             {"q": q, "pageSize": 250, "orderBy": "-set.releaseDate",
              "select": POKEMON_ALL_FIELDS})
-        data = catalog.fetch_json(url, headers, get=get)
-        rows = (data or {}).get("data") or []
+        rows = (catalog.fetch_json(url, _api_headers(), get=get) or {}).get("data") or []
         if rows:
-            cards, extras = [], {}
-            for d in rows:
-                c = catalog.normalise_pokemon(d)
-                cards.append(c)
-                extras[c.id] = {
-                    "hp": str(d.get("hp") or ""),
-                    "attacks": [a.get("name", "") for a in (d.get("attacks") or [])]
-                    + [a.get("name", "") for a in (d.get("abilities") or [])],
-                    "artist": d.get("artist") or ""}
-            cards.sort(key=lambda c: c.release_date, reverse=True)
-            return cards, extras
-    return [], {}
+            return rows
+    return []
+
+
+def pokemon_printings(name, get=None):
+    """
+    Every English printing of a Pokémon card name, newest first:
+    ([CatalogCard], {id: {hp, attacks, artist}}). The exact name first
+    ("Pikachu", not "Pikachu VMAX"); the prefix if that finds nothing.
+
+    From the card details kept on this machine (card_index.card_data) when
+    there are some — milliseconds, whether or not pokemontcg.io is up —
+    with pokemontcg.io asked alongside for up to API_WAIT seconds for its
+    prices and any newer card. Without them, pokemontcg.io alone; raises
+    when it cannot be reached.
+    """
+    data = _card_data()
+    local = data.named(name) if data is not None else []
+    if local:
+        rows = _merged(local, _beside(lambda: _api_printings(name, get), API_WAIT))
+    else:
+        rows = _api_printings(name, get)
+    cards, extras = _to_cards(rows)
+    cards.sort(key=lambda c: c.release_date, reverse=True)
+    return cards, extras
 
 
 def asian_candidates(reading, get=None):
@@ -724,27 +782,34 @@ def _shortlist_indexed(cards, meta, fp, index, load_image, k):
             for c in best]
 
 
-def pokemon_by_ids(ids, get=None):
-    """The catalogue cards for some pokemontcg.io ids, in that order (one request)."""
-    if not ids:
-        return [], {}
-    headers = {}
-    key = os.environ.get("POKEMONTCG_API_KEY", "").strip()
-    if key:
-        headers["X-Api-Key"] = key
+def _api_by_ids(ids, get=None):
     q = "(" + " OR ".join(f'id:"{i}"' for i in ids) + ")"
     url = catalog.POKEMON_API + "?" + urllib.parse.urlencode(
         {"q": q, "pageSize": len(ids), "select": POKEMON_ALL_FIELDS})
-    rows = (catalog.fetch_json(url, headers, get=get) or {}).get("data") or []
-    by_id, extras = {}, {}
-    for d in rows:
-        c = catalog.normalise_pokemon(d)
-        by_id[c.id] = c
-        extras[c.id] = {
-            "hp": str(d.get("hp") or ""),
-            "attacks": [a.get("name", "") for a in (d.get("attacks") or [])]
-            + [a.get("name", "") for a in (d.get("abilities") or [])],
-            "artist": d.get("artist") or ""}
+    return (catalog.fetch_json(url, _api_headers(), get=get) or {}).get("data") or []
+
+
+def pokemon_by_ids(ids, get=None):
+    """
+    The catalogue cards for some pokemontcg.io ids, in that order: from the
+    details on this machine when it has them all (the API asked alongside,
+    briefly, for prices), else in one request.
+    """
+    if not ids:
+        return [], {}
+    data = _card_data()
+    local = data.ids(ids) if data is not None else []
+    if local and len(local) == len(ids):
+        rows = _merged(local, _beside(lambda: _api_by_ids(ids, get), API_WAIT))
+    else:
+        try:
+            rows = _merged(local, _api_by_ids(ids, get))
+        except Exception:                                   # noqa: BLE001
+            if not local:
+                raise
+            rows = local            # what is on hand, rather than nothing
+    cards, extras = _to_cards(rows)
+    by_id = {c.id: c for c in cards}
     return [by_id[i] for i in ids if i in by_id], extras
 
 
