@@ -526,7 +526,20 @@ def _base_name(name):
 
 
 def english_dex(name, get=None):
-    """The Pokédex number of an English card name, via TCGdex's English cards — or None."""
+    """
+    The Pokédex number of an English card name — from the card details kept
+    on this machine when they have it, else via TCGdex's English cards — or None.
+    """
+    try:
+        from . import card_index
+        data = card_index.card_data(fetch=False)
+    except Exception:                                       # noqa: BLE001
+        data = None
+    if data is not None:
+        for n in dict.fromkeys([name, _base_name(name)]):
+            for r in data.named(n) if n else []:
+                if r.get("nationalPokedexNumbers"):
+                    return r["nationalPokedexNumbers"][0]
     for n in dict.fromkeys([name, _base_name(name)]):
         if not n:
             continue
@@ -737,6 +750,17 @@ def search_japanese(text, limit=12, get=None):
             if isinstance(d, dict) and d.get("id"):
                 details.append(d)
                 break
+    if details and name and details[0].get("dexId"):
+        # The set code and number found a card: make sure it is the Pokémon
+        # read. A misread number lands on another card of the set (Alolan
+        # Diglett for a Growlithe), which must not be named as the one read.
+        want = None
+        for n in range(min(len(name.split()), 4), 0, -1):
+            want = english_dex(" ".join(name.split()[:n]), get)
+            if want:
+                break
+        if want and want not in details[0]["dexId"]:
+            details = []
     if not details and name:
         # The English set name often trails the card's ("Raichu Shiny Treasure
         # ex"): try the longest run of leading words that names a Pokémon.

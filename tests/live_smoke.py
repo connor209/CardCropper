@@ -647,6 +647,18 @@ def pick_run_checks():
     check([b["type"] for b in second] == ["image", "image", "text"], "frame, sheet, question")
     check('"Pikachu"' in second[2]["text"], "the name is in the question")
     check(len(c.sent) == 2, "two requests per card")
+    # A full art the catalogue lacks: the reader says none of them, the pictures agree —
+    # "not in the catalogue", not the nearest common at a common's price.
+    c = SeqClient('{"card_visible": true, "game": "pokemon", "name": "Pikachu", "hp": "60",'
+                  ' "printing": "full art", "set": "30th Celebration", "confidence": "high"}',
+                  '{"pick": 0, "confidence": "high", "why": "none match"}')
+    res = live.run(synthetic(999), client_=c, get=PrintingsGet(), load_image=load,
+                   price_for=fake_price, index=None)
+    check(res.status == "not found" and res.card is None and not res.headline,
+          (res.status, res.card, res.headline))
+    check(res.title == "Pikachu 30th Celebration Full Art", res.title)
+    check("Not in the catalogue" in str(res.findings[0]) and "nearest" in str(res.findings[0]),
+          res.findings[:1])
     idx, conf, _ = live.pick_from_sheet(ART["img1.png"], [ART["img1.png"]] * 3, "Pikachu",
                                         SeqClient('{"pick": 9, "confidence": "high"}'))
     check(idx is None, "a pick off the sheet is no pick")

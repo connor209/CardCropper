@@ -463,6 +463,25 @@ class Result:
             or "—"
 
 
+#: Read off the card, and worth searching eBay with when the catalogue lacks it.
+TITLE_PRINTINGS = {"full art": "Full Art", "secret": "Secret Rare", "reverse holo": "Reverse Holo",
+                   "1st edition": "1st Edition", "shadowless": "Shadowless"}
+
+
+def read_title(reading, lang_word=""):
+    """An eBay search title from what was read, for a card the catalogue does not have."""
+    name = reading.get("name_en") or reading.get("name", "")
+    style = reading.get("style", "")
+    words = TITLE_PRINTINGS.get(reading.get("printing", ""), "")
+    for w in ("special illustration rare", "illustration rare", "alternate art", "gold"):
+        if w in style and w.title() not in words:
+            words = (words + " " + w.title()).strip()
+            break
+    parts = [name, reading.get("number", ""), reading.get("set", "") or reading.get("set_code", ""),
+             words, lang_word]
+    return re.sub(r"\s+", " ", " ".join(p for p in parts if p)).strip()
+
+
 def numbers_agree(read, card):
     """Is the number read off the card this catalogue card's number? (58/102 ~ 58, 058)"""
     if not read or not card.number:
@@ -1028,9 +1047,11 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
     res.sheet = [(c, im) for c, im, _, _ in short]
     best, res.image, _, sim = short[0]
     picked, conf, why = None, "", ""
+    said_none = False
     if picker is not None and card_img is not None and len(short) > 1:
         try:
             picked, conf, why = picker(card_img, [im for _, im, _, _ in short])
+            said_none = picked is None
         except Exception as exc:                            # noqa: BLE001
             res.findings.append(_finding(f"Could not compare the pictures: {exc}", "note"))
         if picked is not None:
@@ -1066,6 +1087,25 @@ def lookup(reading, frame=None, game="auto", get=None, load_image=None, price_fo
         res.findings.insert(0, _finding(
             f"Picked by eye from {len(short)} of {what}"
             + (f" ({why})" if why else "") + ".", "ok" if eye_sure else "note"))
+    elif picker is not None and len(short) > 1 and said_none and \
+            (res.score is None or res.score < catalog.UNCERTAIN):
+        # Looked at every candidate and none is it, and the pictures agree:
+        # most likely a printing the catalogue does not have (a new set's
+        # secret rare, a promo). Naming the nearest would put a common's
+        # price on a full art — say so instead, and search by what was read.
+        nearest = best
+        res.card, res.image, res.score = None, None, None
+        res.status = "not found"
+        res.method = "not in the catalogue"
+        res.title = read_title(reading, lang_word)
+        res.ebay_url = catalog.ebay_sold_url(res.title)
+        res.findings.insert(0, _finding(
+            f"Not in the catalogue, as far as can be seen: none of the {len(short)} closest "
+            f"of {total} {'cards' if by_picture or pre is not None else 'printings'} is this "
+            f"card (nearest: {nearest.name} {nearest.number} · {nearest.set_name}). Likely a "
+            "newer or special printing — the eBay searches look for what was read.", "warn"))
+        res.seconds = time.monotonic() - started
+        return res
     elif picker is not None and len(short) > 1:
         res.findings.insert(0, _finding(
             f"None of the {len(short)} closest of {total} printings looked like it — "

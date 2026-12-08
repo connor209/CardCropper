@@ -301,6 +301,11 @@ def japanese_checks():
     r = catalog.search("Raichu sv4a 056", get=get)
     check(r and r[0].id == "SV4a-056" and r[0].ids == {"normal": 746438}
           and r[0].language == "ja", f"set code + number: {r}")
+    # The set code and number land on a different Pokémon (a misread number):
+    # not named as the card read.
+    r = catalog.search("Charizard sv4a 056", get=get)
+    check(not any(c.id == "SV4a-056" for c in r),
+          f"Raichu's number must not come back as a Charizard: {[c.name for c in r]}")
     r = catalog.search("Raichu 056/190 Shiny Treasure ex Japanese Pokemon NM", get=get)
     check([c.id for c in r] == ["SV4a-056", "SM10a-056"],
           f"the plain card should beat the tag team, by set size: {[c.id for c in r]}")

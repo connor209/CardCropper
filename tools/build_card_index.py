@@ -62,6 +62,7 @@ def card_record(card, set_):
         "id": card["id"], "name": card.get("name", ""), "number": card.get("number", ""),
         "rarity": card.get("rarity", ""), "hp": card.get("hp", ""),
         "supertype": card.get("supertype", ""), "artist": card.get("artist", ""),
+        "nationalPokedexNumbers": card.get("nationalPokedexNumbers") or [],
         "attacks": [{"name": a.get("name", "")} for a in card.get("attacks") or []],
         "abilities": [{"name": a.get("name", "")} for a in card.get("abilities") or []],
         "images": {k: v for k, v in (card.get("images") or {}).items()
