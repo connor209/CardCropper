@@ -1210,6 +1210,16 @@ fingerprint when it was cut out along its outline — so the same card under
 the same seller's lights is found more surely next time. Marking it wrong
 again, or clearing the mark, forgets it.
 
+**Pictures only (no Claude).** Ticked, Claude is never asked: every card is
+the picture model's closest match — free, needs no API key or credit, and
+well under a second. A match clear of every other card is shown as matched;
+one another card comes near, or that shares its picture with a reprint, is
+marked check. The language, printing and any grade are not checked, and only
+English Pokémon cards are found. The sale box (£) still reads with Claude.
+When Claude cannot be asked in the normal mode (credit used up, no
+connection) the picture's match is shown the same way, marked check, with
+the reason.
+
 **Reprints with the same picture.** About 4% of cards (876) have a twin: the
 same card reprinted in another set, usually pixel for pixel but for the set
 symbol and number. No picture can tell those apart at stream quality (a

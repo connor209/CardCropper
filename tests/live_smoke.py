@@ -580,6 +580,22 @@ def model_checks(work):
           and res.method == "picture only (not read)"
           and "credit balance has run out" in str(res.findings[0]),
           (res.status, res.method, res.error, res.findings[:1]))
+    # Pictures only: Claude is never asked, whatever the credit.
+    res = live.run(frame, client_=Broke(), detect=False, numbers=nums, model=fake,
+                   get=PrintingsGet(), load_image=load, price_for=fake_price, pictures_only=True)
+    check(res.card is not None and res.card.id == "set3-25" and res.status == "ok"
+          and res.method == "pictures only" and "nothing read" in str(res.findings[0]),
+          (res.status, res.method, res.error, res.findings[:1]))
+    res = live.run(frame, client_=Broke(), numbers=nums, model=lambda img: twin, quad=quad,
+                   get=PrintingsGet(), load_image=load, price_for=fake_price, pictures_only=True)
+    check(res.status == "check" and "Same picture" in str(res.findings[1]),
+          ("a reprint twin: to check", res.status, res.findings[:2]))
+    res = live.run(frame, client_=Broke(), numbers=nums, quad=quad, get=PrintingsGet(),
+                   model=lambda img: np.full(len(ids), 0.1, np.float32), load_image=load,
+                   price_for=fake_price, pictures_only=True)
+    check(res.status == "not found" and res.card is None and not res.error, (res.status, res.error))
+    res = live.run(frame, game="mtg", client_=Broke(), pictures_only=True)
+    check(res.status == "unsupported", res.status)
     plain = live.run(frame, client_=Broke(), detect=False, numbers=None, model=None,
                      index=None, get=PrintingsGet(), load_image=load, price_for=fake_price)
     check(plain.status == "error" and "Plans & Billing" in plain.error, plain.error)

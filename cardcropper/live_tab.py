@@ -96,6 +96,16 @@ class LiveTab(ttk.Frame):
                       "instead of several, and no request. Its language, printing and any "
                       "grade are then not checked. Off until Review… shows the picture alone "
                       "is reliable on your streams.")
+        self.only_var = tk.BooleanVar(value=settings.get("live_pictures_only", False))
+        only = ttk.Checkbutton(opts, text="Pictures only (no Claude)", variable=self.only_var,
+                               command=self._pictures_only)
+        only.pack(side="left", padx=(12, 0))
+        ui.tip(only, "Never ask Claude: every card is the picture model's closest match — free, "
+                     "and well under a second. Marked to check when another card comes near "
+                     "or a reprint shares its picture (only the set number tells those apart). "
+                     "Its language, printing and any grade are not checked, and only English "
+                     "Pokémon cards are found. The sale box (£) still reads with Claude.")
+        self._trust_box = trust
         self.uk_var = tk.BooleanVar(value=settings.get("live_uk", True))
         uk = ttk.Checkbutton(opts, text="eBay UK sold", variable=self.uk_var,
                              command=lambda: folders.save_settings(live_uk=self.uk_var.get()))
@@ -164,13 +174,23 @@ class LiveTab(ttk.Frame):
 
     # ------------------------------------------------------------ overlay
 
+    def _pictures_only(self):
+        folders.save_settings(live_pictures_only=self.only_var.get())
+        # Trusting clear matches means nothing when Claude is never asked.
+        self._trust_box.configure(state="disabled" if self.only_var.get() else "normal")
+        self.on_show()
+
     def on_show(self):
-        problem = live.ready()
+        only = getattr(self, "only_var", None) is not None and self.only_var.get()
+        if only and hasattr(self, "_trust_box"):
+            self._trust_box.configure(state="disabled")
+        problem = "" if only else live.ready()
         from . import card_index
         pics = " ".join(p for p in (card_index.describe(), card_index.describe_model()) if p)
         self.ready_lbl.configure(
-            text=problem or f"Ready. Cards are read by {live.MODEL}; prices are Cardmarket's "
-                            "daily guide and TCGplayer, as reference only."
+            text=problem or ("Ready. Pictures only: cards are matched by picture, Claude is "
+                             "not asked" if only else f"Ready. Cards are read by {live.MODEL}")
+            + "; prices are Cardmarket's daily guide and TCGplayer, as reference only."
                             + (f" {pics}" if pics else ""))
 
     def game(self):
@@ -190,6 +210,7 @@ class LiveTab(ttk.Frame):
                                    track=self.track_var.get, on_sale=self.sold,
                                    modifiers=self.modifiers,
                                    trust_picture=self.trust_var.get,
+                                   pictures_only=self.only_var.get,
                                    on_sale_box=self._sale_box,
                                    sale_geometry=settings.get("live_sale_geometry"),
                                    sale_open=settings.get("live_sale_open", False),

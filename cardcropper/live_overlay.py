@@ -337,7 +337,7 @@ class LiveOverlay:
                  snapshots=lambda: True, uk=lambda: False, on_update=None, uk_price=None,
                  track=lambda: True, on_sale=None, sale_reader=None, sale_geometry=None,
                  sale_open=False, on_sale_box=None, modifiers=lambda: live.MODIFIERS,
-                 modify=None, trust_picture=lambda: False):
+                 modify=None, trust_picture=lambda: False, pictures_only=lambda: False):
         self.master = master
         self.game = game
         self.on_result = on_result
@@ -359,6 +359,7 @@ class LiveOverlay:
         self.sale_box = None
         self.modify = modify or live.apply_modifiers    # (res, mods) re-search with them
         self.trust_picture = trust_picture  # () -> take a clear picture match unread
+        self.pictures_only = pictures_only  # () -> never ask Claude
         self.mod_queue = queue.Queue()
         self.mod_thread = None
         self.detector = live.StillDetector()
@@ -627,7 +628,9 @@ class LiveOverlay:
     def _start(self, img, quad=None):
         self.last_call = time.monotonic()
         self.count += 1
-        self._status("Live lookup · reading the card…", FRAME_BUSY)
+        only = self.pictures_only()
+        self._status("Live lookup · matching the picture…" if only else
+                     "Live lookup · reading the card…", FRAME_BUSY)
         game = self.game()
         detect = self.track()
 
@@ -636,7 +639,7 @@ class LiveOverlay:
         def work():
             res = self.runner(img, game=game, quad=quad, detect=detect,
                               early=lambda q: self.events.put(("early", q)),
-                              trust_picture=trust)
+                              trust_picture=trust, **({"pictures_only": True} if only else {}))
             if self.snapshots():
                 live.save_snapshot(res, img)
             want_uk = self.uk() and res.status in ("ok", "check", "not found") and res.title

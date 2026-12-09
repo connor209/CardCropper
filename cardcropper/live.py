@@ -1555,7 +1555,8 @@ def picture_reading(card):
             "illustrator": "", "style": ""}
 
 
-def run(frame, game="auto", client_=None, early=None, trust_picture=False, **kw):
+def run(frame, game="auto", client_=None, early=None, trust_picture=False, pictures_only=False,
+        **kw):
     """
     identify + lookup for one frame, never raising: an error is a Result.
 
@@ -1566,6 +1567,8 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, **kw)
     disagrees) does it fall back to the search by name and a second request
     to pick the printing. With `trust_picture`, a match that is both very
     close and well clear of the next card is taken without reading at all.
+    With `pictures_only`, Claude is never asked: the picture's best match is
+    the answer, sure when it is clear of the rest, to check when it is not.
     """
     started = time.monotonic()
     timings = {}
@@ -1585,7 +1588,9 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, **kw)
                     early(quick)
                 except Exception:                           # noqa: BLE001
                     pass
-        if quick is not None and trust_picture and quick["decisive"]:
+        if pictures_only:
+            res = _pictures_only(quick, frame, game, kw)
+        elif quick is not None and trust_picture and quick["decisive"]:
             res = _picture_only(quick, frame, game, kw)
             res.findings.insert(0, _finding(
                 f"Matched by picture alone ({quick['hits'][0][2]:.2f}), without reading the "
@@ -1636,6 +1641,41 @@ def _picture_only(quick, frame, game, kw):
     res = lookup(picture_reading(best), frame, game=game, pre=pre, picker=None,
                  **{k: v for k, v in kw.items() if k != "picker"})
     res.method = "picture only"
+    return res
+
+
+def _pictures_only(quick, frame, game, kw):
+    """The answer when Claude is never asked: the picture's match, and how sure it is."""
+    now = _dt.datetime.now().strftime("%H:%M:%S")
+    if game not in ("auto", "pokemon"):
+        res = Result(now, "unsupported", frame=frame)
+        res.findings.append(_finding(
+            "Pictures only finds Pokémon cards (English) — untick it to have other games read.",
+            "note"))
+        return res
+    if quick is None:
+        res = Result(now, "not found", frame=frame)
+        res.findings.append(_finding(
+            "Pictures only: no catalogue card looks like this — not a card, held at an angle the "
+            "picture cannot follow, or not an English Pokémon card. Nothing is read in this mode.",
+            "note"))
+        return res
+    res = _picture_only(quick, frame, game, kw)
+    res.method = "pictures only"
+    res.status = "ok" if quick["decisive"] else "check"
+    twins = quick.get("twins", 0)
+    sim = quick["hits"][0][2]
+    if twins:
+        res.findings.insert(0, _finding(
+            f"Same picture as {twins} other printing{'s' if twins > 1 else ''} (see Candidates): "
+            "only the set number tells them apart — check it on the stream.", "warn"))
+    elif not quick["decisive"]:
+        res.findings.insert(0, _finding(
+            f"The closest picture ({sim:.2f}), but others come near — check it on the stream.",
+            "warn"))
+    res.findings.insert(0, _finding(
+        f"Pictures only: matched by picture ({sim:.2f}), nothing read — language, printing "
+        "and any grade not checked.", "note"))
     return res
 
 
