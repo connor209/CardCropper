@@ -1192,8 +1192,12 @@ found the whole frame is tried as well, and the closer match wins. Every
 card's numbers for the model (10 MB) are published beside the picture index
 by the weekly build, so new sets are found without retraining; until they
 have downloaded, the fingerprints are used as before. A clear match by the
-model (0.75 or more, 0.15 ahead of the next card) is what Trust clear
-picture matches takes without reading.
+model (0.45 or more, 0.08 ahead of the next card — set from a real
+stream's reads marked in Review, where it took 98% of the right matches and
+none of the wrong) is what Trust clear picture matches takes without
+reading. When Claude does read the card and picks a printing that looks
+nothing like the picture (likeness under 0.30), the read is marked to check:
+it is most likely a printing the catalogue doesn't have yet.
 
 **Not waiting on pokemontcg.io.** Every English card's details (name,
 number, set, HP, attacks, pictures — 0.8 MB) are published beside the

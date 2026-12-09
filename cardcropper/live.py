@@ -1379,14 +1379,19 @@ casts from the stream."""
 
 
 #: With the picture model (card_index.Embedder): nothing this unlike any card
-#: is looked at (random pictures score under 0.4; the right card about 0.9).
-MODEL_FLOOR = 0.55
+#: is looked at. Calibrated on a real stream (135 reads marked in Review):
+#: the right card scored 0.63 typically and 0.48 at the low end; a card the
+#: catalogue lacks scored 0.30-0.43 against its nearest.
+MODEL_FLOOR = 0.30
 #: Trusted without reading when this close and this far ahead of the next
-#: card. On stream-like tests the right card led by 0.4 or more nine times in
-#: ten; when the model was wrong it led by under 0.02 (a reprint with the same
-#: picture, which only the set code and number tell apart).
-MODEL_TRUST_SIM = 0.75
-MODEL_TRUST_GAP = 0.15
+#: card. On that stream the right card led the next by 0.27 typically; when
+#: the model was wrong (or the card was not in the catalogue) it led by 0.03
+#: or less. These took 119 of 121 right matches and none of the 14 wrong.
+MODEL_TRUST_SIM = 0.45
+MODEL_TRUST_GAP = 0.08
+#: Claude's pick looking less like the picture than this: likely a printing
+#: the catalogue lacks, picked as the nearest there is — shown to check.
+PICK_UNLIKE = 0.30
 #: Another printing this close, of the same name: the same picture reprinted.
 TWIN_GAP = 0.03
 
@@ -1432,17 +1437,20 @@ def picture_candidates(frame, quad=None, detect=True, index="auto", get=None,
             return None                 # fingerprints need the outline
         card_img, found_by = catalog.card_only(frame), "loose crop"
     if use_model:
-        hits = numbers.search(model(card_img), k=k)
+        emb = model(card_img)
+        hits = numbers.search(emb, k=k)
         if found_by == "outline":
             # An outline can be the wrong shape (a toploader's edge, a box on
             # the table): the whole frame is asked too, and the closer wins.
             whole = catalog.card_only(frame)
-            loose = numbers.search(model(whole), k=k)
+            emb_whole = model(whole)
+            loose = numbers.search(emb_whole, k=k)
             if loose and (not hits or loose[0][2] > hits[0][2]):
-                hits, card_img, found_by = loose, whole, "loose crop"
+                hits, card_img, found_by, emb = loose, whole, "loose crop", emb_whole
         if not hits or hits[0][2] < MODEL_FLOOR:
             return None
         trust_sim, trust_gap = MODEL_TRUST_SIM, MODEL_TRUST_GAP
+        likeness = lambda ids, e=emb, n=numbers: n.similarity(e, ids)    # noqa: E731
         # The fingerprint is only worth anything for a card cut out along its outline.
         fp = catalog.fingerprint(card_img) if found_by == "outline" else None
     else:
@@ -1451,6 +1459,7 @@ def picture_candidates(frame, quad=None, detect=True, index="auto", get=None,
         if not hits or hits[0][2] < catalog.UNCERTAIN:
             return None         # nothing really like it: another game, or not a card
         trust_sim, trust_gap = TRUST_SIM, TRUST_GAP
+        likeness = None
     try:
         # The details on this machine at once; pokemontcg.io's prices are
         # picked up after the read (with_prices), not waited for here.
@@ -1474,7 +1483,7 @@ def picture_candidates(frame, quad=None, detect=True, index="auto", get=None,
     twins = [h for h in hits[1:] if top - h[2] <= TWIN_GAP and h[1] == hits[0][1]] \
         if use_model else []
     return {"card_img": card_img, "found_by": found_by, "fp": fp, "hits": hits,
-            "twins": len(twins),
+            "twins": len(twins), "likeness": likeness,
             "cards": cards, "extras": extras, "short": short,
             "decisive": top >= trust_sim and top - second >= trust_gap,
             "by": "model" if use_model else "fingerprint",
@@ -1637,12 +1646,35 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, pictu
                 kw.setdefault("picker", lambda img, images: pick_from_sheet(
                     img, images, reading.get("name_en") or reading.get("name", ""), c))
                 res = lookup(reading, frame, game=game, **kw)
+            unlike_pick(res, quick)
     except Exception as exc:                                # noqa: BLE001
         res = Result(_dt.datetime.now().strftime("%H:%M:%S"), "error", frame=frame,
                      error=api_problem(exc))
     res.timings = dict(timings, **(res.timings or {}))
     res.seconds = time.monotonic() - started
     return res
+
+
+def unlike_pick(res, quick):
+    """
+    Claude's pick checked against the picture model: a card that looks
+    nothing like what was on screen is most likely a printing missing from
+    the catalogue (a new promo or full art), picked as the nearest there is.
+    It is shown to check rather than as sure.
+    """
+    like = (quick or {}).get("likeness")
+    if like is None or res is None or res.card is None or res.status != "ok":
+        return
+    try:
+        s = like([res.card.id]).get(res.card.id)
+    except Exception:                                       # noqa: BLE001
+        return
+    if s is None or s >= PICK_UNLIKE:
+        return
+    res.status = "check"
+    res.findings.insert(0, _finding(
+        f"The picture does not look like this printing (likeness {s:.2f}) — it may be "
+        "one the catalogue doesn't have yet. Check the set and number.", "warn"))
 
 
 #: How long a card read this session is answered from that read when it comes back.

@@ -566,6 +566,22 @@ def model_checks(work):
     check(not c.sent and res.card is not None and res.card.id == "set3-25"
           and res.method == "picture only", (len(c.sent), res.method, res.error))
 
+    # Thresholds as calibrated on a real stream: 0.5 and 0.1 clear of the next is trusted.
+    real = np.zeros(len(ids), np.float32); real[target] = 0.5; real[target + 1] = 0.4
+    q = live.picture_candidates(frame, None, detect=False, numbers=nums, model=lambda img: real,
+                                get=PrintingsGet(), load_image=load)
+    check(q is not None and q["decisive"], ("a real-stream clear match is trusted", q and q["decisive"]))
+    # Claude's pick looking nothing like the picture: likely missing from the catalogue.
+    other = next(c for c in q["cards"] if c.id not in ("set3-25", ids[target + 1]))
+    pick = live.Result("12:00:00", "ok", card=other)
+    live.unlike_pick(pick, q)
+    check(pick.status == "check" and "catalogue" in pick.findings[0],
+          ("unlike pick marked to check", pick.status))
+    same = live.Result("12:00:00", "ok", card=q["cards"][0])
+    live.unlike_pick(same, q)
+    check(same.status == "ok" and not same.findings, ("like pick left alone", same.status))
+    live.unlike_pick(live.Result("12:00:00", "ok", card=other), {"likeness": None})
+
     # Claude cannot be asked (credit used up): the picture's match is still shown, to check.
     class Broke:
         class beta:
