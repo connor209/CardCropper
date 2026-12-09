@@ -580,6 +580,33 @@ def model_checks(work):
           and res.method == "picture only (not read)"
           and "credit balance has run out" in str(res.findings[0]),
           (res.status, res.method, res.error, res.findings[:1]))
+    # Back on the stream: a card read earlier is answered from that read, no request.
+    earlier = live.run(frame, client_=SeqClient(), detect=False, numbers=nums, model=fake,
+                       get=PrintingsGet(), load_image=load, price_for=fake_price,
+                       trust_picture=True)
+    earlier.modifiers = ["Reverse Holo"]
+    res = live.run(frame, client_=Broke(), detect=False, numbers=nums, model=fake,
+                   get=PrintingsGet(), load_image=load, price_for=fake_price,
+                   recent=lambda cid: earlier if cid == "set3-25" else None)
+    check(res.method == "seen earlier" and res.card.id == "set3-25" and not res.error
+          and res.modifiers == ["Reverse Holo"] and res.modifiers is not earlier.modifiers
+          and live.SEEN_NOTE in str(res.findings[0]) and res is not earlier,
+          (res.method, res.error, res.findings[:1]))
+    again = live.run(frame, client_=Broke(), detect=False, numbers=nums, model=fake,
+                     get=PrintingsGet(), load_image=load, price_for=fake_price,
+                     recent=lambda cid: res)
+    check(sum(live.SEEN_NOTE in str(f) for f in again.findings) == 1, "one 'shown earlier' note")
+    res = live.run(frame, client_=Broke(), numbers=nums, model=lambda img: twin, quad=quad,
+                   get=PrintingsGet(), load_image=load, price_for=fake_price,
+                   recent=lambda cid: earlier)
+    check(res.method != "seen earlier", "a same-picture reprint is read, not reused")
+    slab = live.replace(earlier, reading=dict(earlier.reading, graded={"company": "PSA",
+                                                                       "grade": "10"}))
+    res = live.run(frame, client_=Broke(), detect=False, numbers=nums, model=fake,
+                   get=PrintingsGet(), load_image=load, price_for=fake_price,
+                   recent=lambda cid: slab)
+    check(res.method != "seen earlier", "a slab last time: this copy is read")
+
     # Pictures only: Claude is never asked, whatever the credit.
     res = live.run(frame, client_=Broke(), detect=False, numbers=nums, model=fake,
                    get=PrintingsGet(), load_image=load, price_for=fake_price, pictures_only=True)
@@ -1207,6 +1234,7 @@ def window_checks(work):
             root.after(20)
             deadline -= 1
         check(len(got) == 2, f"two different cards held still → two lookups, got {len(got)}")
+        check(ov.recent(got[-1].card.id) is got[-1], "a read is kept to answer from next time")
         check(len(read_frames) == 2, "both cards read")
         while not all(r.uk.get("price") for r in got) and deadline:
             root.update()

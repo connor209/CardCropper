@@ -96,6 +96,8 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Untick Find card edges: no outline; cards are still read when the picture holds still.
 - [ ] The page's top line says "Picture index: 20,… cards" once the overlay has opened,
       and (after the first open has downloaded the card numbers) "Picture model: 20,… cards".
+- [ ] Show a card, another, then the first again: the third read is instant, "Shown earlier
+      at …", with any modifier pressed the first time. ⟳ reads it afresh.
 - [ ] Pictures only (no Claude): cards are matched with no API key needed ("Pictures only:
       matched by picture"); a reprint twin or a close call is marked check.
 - [ ] Picture model: a card in a toploader or a hand, with no green outline, still shows its

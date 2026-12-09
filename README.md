@@ -1220,6 +1220,14 @@ When Claude cannot be asked in the normal mode (credit used up, no
 connection) the picture's match is shown the same way, marked check, with
 the reason.
 
+**A card brought back.** Streams often show the same card again while the
+bidding runs. A card read earlier in the session (within the hour) whose
+picture matches it clearly is answered from that read at once — the read,
+printing, grade, the modifiers pressed, the prices — with no request, as a
+new row marked "Shown earlier at …". Not when another printing shares its
+picture, nor when it was a graded slab last time (this may be a raw copy):
+those are read as usual. ⟳ on the frame's bar always reads afresh.
+
 **Reprints with the same picture.** About 4% of cards (876) have a twin: the
 same card reprinted in another set, usually pixel for pixel but for the set
 symbol and number. No picture can tell those apart at stream quality (a

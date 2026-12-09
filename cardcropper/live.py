@@ -42,7 +42,7 @@ import re
 import threading
 import time
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from PIL import Image
@@ -1556,7 +1556,7 @@ def picture_reading(card):
 
 
 def run(frame, game="auto", client_=None, early=None, trust_picture=False, pictures_only=False,
-        **kw):
+        recent=None, **kw):
     """
     identify + lookup for one frame, never raising: an error is a Result.
 
@@ -1569,6 +1569,10 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, pictu
     close and well clear of the next card is taken without reading at all.
     With `pictures_only`, Claude is never asked: the picture's best match is
     the answer, sure when it is clear of the rest, to check when it is not.
+
+    `recent(card_id)` gives this session's last answer for a card, if it was
+    read lately: a clear picture match to one is answered from it at once,
+    with no request (seen_again).
     """
     started = time.monotonic()
     timings = {}
@@ -1588,7 +1592,15 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, pictu
                     early(quick)
                 except Exception:                           # noqa: BLE001
                     pass
-        if pictures_only:
+        again = None
+        if recent is not None and not pictures_only and quick is not None and \
+                quick["decisive"] and not quick.get("twins"):
+            again = recent(quick["cards"][0].id)
+            if again is not None and (again.reading or {}).get("graded"):
+                again = None            # a slab then: this may be a raw copy, read it
+        if again is not None:
+            res = seen_again(again, quick)
+        elif pictures_only:
             res = _pictures_only(quick, frame, game, kw)
         elif quick is not None and trust_picture and quick["decisive"]:
             res = _picture_only(quick, frame, game, kw)
@@ -1630,6 +1642,31 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, pictu
                      error=api_problem(exc))
     res.timings = dict(timings, **(res.timings or {}))
     res.seconds = time.monotonic() - started
+    return res
+
+
+#: How long a card read this session is answered from that read when it comes back.
+REUSE_FOR = 3600
+SEEN_NOTE = "Shown earlier at"
+
+
+def seen_again(prev, quick):
+    """
+    A card read earlier this session, back on the stream: its earlier answer
+    (the read, printing, grade, modifiers and prices) again, at once and with
+    no request — as a new row, with this frame's picture.
+    """
+    res = replace(
+        prev, when=_dt.datetime.now().strftime("%H:%M:%S"), frame=quick["card_img"],
+        found_by=quick["found_by"], score=quick["hits"][0][2], method="seen earlier",
+        snapshot="", sold={}, timings={}, seconds=0.0,
+        modifiers=list(prev.modifiers), mod_findings=list(prev.mod_findings),
+        set_aside=list(prev.set_aside),
+        uk=dict(prev.uk) if prev.uk and not prev.uk.get("pending") else {},
+        findings=[f for f in prev.findings if not str(f).startswith(SEEN_NOTE)])
+    res.findings.insert(0, _finding(
+        f"{SEEN_NOTE} {prev.when}: the same picture, so that read is used again — no request. "
+        "If this copy is graded, or another printing, press ⟳ to read it afresh.", "note"))
     return res
 
 

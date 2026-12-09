@@ -349,6 +349,7 @@ class LiveOverlay:
         self.on_update = on_update      # (res) once its UK price is in
         self.uk_price = uk_price or live.uk_price
         self.uk_cache = {}              # search title -> uk dict, this session
+        self.seen = {}                  # card id -> (when, Result): read this session
         self.uk_queue = queue.Queue()
         self.uk_thread = None
         self.grabber = grabber
@@ -410,7 +411,8 @@ class LiveOverlay:
                               anchor="w", padx=8)
         self.title.pack(side="left", fill="x", expand=True)
         for text, cmd, tip in (("✕", self.close, "Close the overlay."),
-                               ("⟳", self.look_now, "Read the picture in the frame now."),
+                               ("⟳", self.look_now, "Read the picture in the frame now — "
+                                "afresh, even a card read earlier this session."),
                                ("⏸", self.toggle_pause, "Pause / resume watching (the sale "
                                                         "box too)."),
                                ("£", self.toggle_sale, "Sale box: a second frame to lay over "
@@ -625,7 +627,20 @@ class LiveOverlay:
         c.create_polygon(*pts, outline=OUTLINE if state in ("waiting", "same", "new")
                          else OUTLINE_MOVING, fill="", width=3, tags="quad")
 
-    def _start(self, img, quad=None):
+    def recent(self, card_id):
+        """This session's last answer for a card, if it was read lately (live.seen_again)."""
+        entry = self.seen.get(card_id)
+        if entry and time.monotonic() - entry[0] < live.REUSE_FOR:
+            return entry[1]
+        return None
+
+    def _remember(self, res):
+        """A read worth answering from when the card comes back (not one that was only a guess)."""
+        if res.card is not None and res.status in ("ok", "check") and not res.error and \
+                res.method not in ("pictures only", "picture only (not read)"):
+            self.seen[res.card.id] = (time.monotonic(), res)
+
+    def _start(self, img, quad=None, fresh=False):
         self.last_call = time.monotonic()
         self.count += 1
         only = self.pictures_only()
@@ -639,7 +654,8 @@ class LiveOverlay:
         def work():
             res = self.runner(img, game=game, quad=quad, detect=detect,
                               early=lambda q: self.events.put(("early", q)),
-                              trust_picture=trust, **({"pictures_only": True} if only else {}))
+                              trust_picture=trust, **({"pictures_only": True} if only else {}),
+                              **({} if fresh or only else {"recent": self.recent}))
             if self.snapshots():
                 live.save_snapshot(res, img)
             want_uk = self.uk() and res.status in ("ok", "check", "not found") and res.title
@@ -662,6 +678,7 @@ class LiveOverlay:
                     self.panel.show_early(res)
                     continue
                 if kind == "modified":
+                    self._remember(res)         # with the modifiers pressed since
                     self.panel.update_uk(res)
                     if self.on_update:
                         self.on_update(res)
@@ -671,6 +688,7 @@ class LiveOverlay:
                     if self.on_update:
                         self.on_update(res)
                     continue
+                self._remember(res)
                 self.panel.show(res)
                 self._status(f"Live lookup · {res.label[:40]}" if res.status not in
                              ("error", "no card") else "Live lookup · watching",
@@ -766,7 +784,7 @@ class LiveOverlay:
             if self.tracker is not None and self.track():
                 from . import live_detect
                 quad = live_detect.best_card(img)
-            self._start(img, quad)
+            self._start(img, quad, fresh=True)      # ⟳ reads afresh, never from earlier
 
     def toggle_sale(self):
         """Open or shut the sale box."""
