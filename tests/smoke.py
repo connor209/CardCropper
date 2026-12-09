@@ -433,7 +433,13 @@ def updater_checks(work):
         zf.writestr("cardcropper/__init__.py", "NEW")
         zf.writestr("cardcropper/_version.py", 'COMMIT = "ext"\n')
         zf.writestr("extension/manifest.json", "{}")
+        zf.writestr("models/card-embed.onnx", "NEW MODEL")
+    os.makedirs(os.path.join(root, "models"))
+    with open(os.path.join(root, "models", "card-embed.onnx"), "w") as fh:
+        fh.write("OLD MODEL")
     updater.install(ext, root, expected="ext")
+    check(read("models/card-embed.onnx") == "NEW MODEL", "the picture model was not updated")
+    check("models.old" not in os.listdir(root), "the old model was left behind")
     check(sorted(os.listdir(os.path.join(root, "extension"))) == ["manifest.json"],
           "the extension folder was not replaced")
     check("extension.old" not in os.listdir(root), "the old extension was left behind")

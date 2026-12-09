@@ -78,6 +78,7 @@ jobs:
           Remove-Item -Recurse -Force staging/cardcropper/__pycache__ -ErrorAction Ignore
           Copy-Item -Path CardCropper.bat, requirements.txt, README.md -Destination staging/
           Copy-Item -Recurse -Path extension -Destination staging/extension
+          Copy-Item -Recurse -Path models -Destination staging/models
           Remove-Item -Recurse -Force staging/extension/test -ErrorAction Ignore
           Compress-Archive -Path staging/* -DestinationPath CardCropper-python.zip -Force
 

@@ -886,18 +886,19 @@ def _api_by_ids(ids, get=None):
     return (catalog.fetch_json(url, _api_headers(), get=get) or {}).get("data") or []
 
 
-def pokemon_by_ids(ids, get=None):
+def pokemon_by_ids(ids, get=None, wait=API_WAIT):
     """
     The catalogue cards for some pokemontcg.io ids, in that order: from the
-    details on this machine when it has them all (the API asked alongside,
-    briefly, for prices), else in one request.
+    details on this machine when it has them all (the API asked alongside
+    for up to `wait` seconds, for prices — its answer is cached when it
+    comes later), else in one request.
     """
     if not ids:
         return [], {}
     data = _card_data()
     local = data.ids(ids) if data is not None else []
     if local and len(local) == len(ids):
-        rows = _merged(local, _beside(lambda: _api_by_ids(ids, get), API_WAIT))
+        rows = _merged(local, _beside(lambda: _api_by_ids(ids, get), wait))
     else:
         try:
             rows = _merged(local, _api_by_ids(ids, get))
@@ -1355,40 +1356,81 @@ frame and border, the text layout and the set symbol; ignore glare and colour
 casts from the stream."""
 
 
+#: With the picture model (card_index.Embedder): nothing this unlike any card
+#: is looked at (random pictures score under 0.4; the right card about 0.9).
+MODEL_FLOOR = 0.55
+#: Trusted without reading when this close and this far ahead of the next
+#: card. On stream-like tests the right card led by 0.4 or more nine times in
+#: ten; when the model was wrong it led by under 0.02 (a reprint with the same
+#: picture, which only the set code and number tell apart).
+MODEL_TRUST_SIM = 0.75
+MODEL_TRUST_GAP = 0.15
+
+
 def picture_candidates(frame, quad=None, detect=True, index="auto", get=None,
-                       load_image=None, k=QUICK_SIZE):
+                       load_image=None, k=QUICK_SIZE, numbers="auto", model="auto"):
     """
     The card in the frame matched against every Pokémon card by picture,
     before anything is read: {card_img, found_by, fp, hits, cards, extras,
-    short, decisive, seconds}, or None when there is no outline to cut the
-    card out by, no index, or nothing close. A few milliseconds for the
-    search; the candidates' details and pictures come from the catalogue
-    (kept on disk after the first time).
+    short, decisive, by, seconds}, or None when nothing is close.
+
+    With the picture model and every card's numbers on hand, the card is cut
+    out along its outline when one is found, and otherwise the whole frame
+    is used — the model copes with a card boxed loosely, in a toploader or a
+    hand. Without them, the fingerprint index is used, which needs the
+    outline. Milliseconds either way; the candidates' details and pictures
+    come from the catalogue (kept on disk after the first time).
     """
     started = time.monotonic()
-    if frame is None or not detect:
+    if frame is None:
         return None
-    from . import live_detect
-    if not live_detect.available():
-        return None
-    if index == "auto":
+    from . import card_index, live_detect
+    if model == "auto":
+        model = card_index.embedder()
+    if numbers == "auto":
+        numbers = card_index.card_numbers(fetch=False) if model is not None else None
+    use_model = model is not None and numbers is not None and len(numbers)
+    if index == "auto" and not use_model:
         index = picture_index("pokemon")
-    if index is None or not len(index):
+    if not use_model and (index is None or not len(index)):
         return None
-    try:
-        if quad is None:
-            quad = live_detect.best_card(frame)
-        if quad is None:
+    card_img, found_by = None, ""
+    if detect and live_detect.available():
+        try:
+            if quad is None:
+                quad = live_detect.best_card(frame)
+            if quad is not None:
+                card_img, found_by = live_detect.rectify(frame, quad), "outline"
+        except Exception:                                   # noqa: BLE001
+            card_img = None
+    if card_img is None:
+        if not use_model:
+            return None                 # fingerprints need the outline
+        card_img, found_by = catalog.card_only(frame), "loose crop"
+    if use_model:
+        hits = numbers.search(model(card_img), k=k)
+        if found_by == "outline":
+            # An outline can be the wrong shape (a toploader's edge, a box on
+            # the table): the whole frame is asked too, and the closer wins.
+            whole = catalog.card_only(frame)
+            loose = numbers.search(model(whole), k=k)
+            if loose and (not hits or loose[0][2] > hits[0][2]):
+                hits, card_img, found_by = loose, whole, "loose crop"
+        if not hits or hits[0][2] < MODEL_FLOOR:
             return None
-        card_img = live_detect.rectify(frame, quad)
-    except Exception:                                       # noqa: BLE001
-        return None
-    fp = catalog.fingerprint(card_img)
-    hits = [h for h in index.search(fp, k=k) if h[2] >= catalog.UNCERTAIN - 0.1]
-    if not hits or hits[0][2] < catalog.UNCERTAIN:
-        return None         # nothing really like it: another game, or not a card
+        trust_sim, trust_gap = MODEL_TRUST_SIM, MODEL_TRUST_GAP
+        # The fingerprint is only worth anything for a card cut out along its outline.
+        fp = catalog.fingerprint(card_img) if found_by == "outline" else None
+    else:
+        fp = catalog.fingerprint(card_img)
+        hits = [h for h in index.search(fp, k=k) if h[2] >= catalog.UNCERTAIN - 0.1]
+        if not hits or hits[0][2] < catalog.UNCERTAIN:
+            return None         # nothing really like it: another game, or not a card
+        trust_sim, trust_gap = TRUST_SIM, TRUST_GAP
     try:
-        cards, extras = pokemon_by_ids([h[0] for h in hits], get=get)
+        # The details on this machine at once; pokemontcg.io's prices are
+        # picked up after the read (with_prices), not waited for here.
+        cards, extras = pokemon_by_ids([h[0] for h in hits], get=get, wait=0)
     except Exception:                                       # noqa: BLE001
         return None
     if not cards:
@@ -1401,10 +1443,27 @@ def picture_candidates(frame, quad=None, detect=True, index="auto", get=None,
              for c in cards]
     top = hits[0][2]
     second = hits[1][2] if len(hits) > 1 else 0.0
-    return {"card_img": card_img, "found_by": "outline", "fp": fp, "hits": hits,
+    return {"card_img": card_img, "found_by": found_by, "fp": fp, "hits": hits,
             "cards": cards, "extras": extras, "short": short,
-            "decisive": top >= TRUST_SIM and top - second >= TRUST_GAP,
+            "decisive": top >= trust_sim and top - second >= trust_gap,
+            "by": "model" if use_model else "fingerprint",
             "seconds": time.monotonic() - started}
+
+
+def with_prices(quick, get=None, wait=0.3):
+    """
+    The picture's candidates again with pokemontcg.io's fuller details (its
+    TCGplayer prices), which by now have usually come — asked alongside when
+    they were found. Those still missing stay as they were.
+    """
+    try:
+        cards, extras = pokemon_by_ids([c.id for c in quick["cards"]], get=get, wait=wait)
+    except Exception:                                       # noqa: BLE001
+        return quick
+    by_id = {c.id: c for c in cards}
+    return dict(quick, cards=[by_id.get(c.id, c) for c in quick["cards"]],
+                extras=dict(quick["extras"], **extras),
+                short=[(by_id.get(c.id, c),) + tuple(rest) for c, *rest in quick["short"]])
 
 
 def identify_and_pick(img, sheet_images, game="auto", client_=None):
@@ -1482,10 +1541,12 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, **kw)
     res = None
     try:
         quick = None
+        numbers, model = kw.pop("numbers", "auto"), kw.pop("model", "auto")
         if game in ("auto", "pokemon"):
             quick = picture_candidates(frame, kw.get("quad"), kw.get("detect", True),
                                        index=kw.get("index", "auto"), get=kw.get("get"),
-                                       load_image=kw.get("load_image"))
+                                       load_image=kw.get("load_image"), numbers=numbers,
+                                       model=model)
         if quick is not None:
             timings["picture search"] = quick["seconds"]
             if early is not None:
@@ -1494,6 +1555,7 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, **kw)
                 except Exception:                           # noqa: BLE001
                     pass
         if quick is not None and trust_picture and quick["decisive"]:
+            quick = with_prices(quick, kw.get("get"), wait=0.5)
             best = quick["cards"][0]
             pre = dict(quick, cards=[best], short=quick["short"][:1])
             res = lookup(picture_reading(best), frame, game=game, pre=pre, picker=None,
@@ -1509,6 +1571,7 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, **kw)
                 reading, pick, conf = identify_and_pick(
                     frame, [im for _, im, _, _ in quick["short"]], game=game, client_=c)
                 timings["read + pick"] = time.monotonic() - t
+                quick = with_prices(quick, kw.get("get"))
                 card = quick["short"][pick][0] if pick is not None else None
                 if card is not None and reading.get("card_visible") and \
                         reading.get("language") not in ASIAN and names_agree(reading, card):

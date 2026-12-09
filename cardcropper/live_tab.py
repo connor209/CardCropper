@@ -167,7 +167,7 @@ class LiveTab(ttk.Frame):
     def on_show(self):
         problem = live.ready()
         from . import card_index
-        pics = card_index.describe()
+        pics = " ".join(p for p in (card_index.describe(), card_index.describe_model()) if p)
         self.ready_lbl.configure(
             text=problem or f"Ready. Cards are read by {live.MODEL}; prices are Cardmarket's "
                             "daily guide and TCGplayer, as reference only."
@@ -201,8 +201,8 @@ class LiveTab(ttk.Frame):
         import threading
         from . import card_index
 
-        t = threading.Thread(target=lambda: (card_index.current(), card_index.card_data()),
-                             daemon=True)
+        t = threading.Thread(target=lambda: (card_index.current(), card_index.card_data(),
+                                             card_index.card_numbers()), daemon=True)
         t.start()
 
         def check():                        # Tk only from its own thread: look back later

@@ -1178,6 +1178,23 @@ then its language, printing and any grade are not checked. Turn it on once
 Review… shows the picture alone is reliable on your streams. Review… shows
 how long each step of every read took.
 
+**The picture model.** The comparison is made by a small picture model the
+app carries (`models/card-embed.onnx`, 18 MB, run by OpenCV — about 10 ms a
+card on a PC's processor). It was trained (`tools/train_embed`) on every
+Pokémon card's catalogue picture shown as a stream shows it — tilted,
+blurred, glared, sleeved, a finger on a corner — so it finds the card
+**without its outline** too: in a toploader, in a hand, or with the frame
+just drawn round it. On stream-like tests it was right first time for 98–99%
+of cards, cut out or not, against 94% (and 7% without the outline) for the
+fingerprints it replaces; nearly all its misses were reprints with the same
+picture, which the read's set code and number settle. When an outline is
+found the whole frame is tried as well, and the closer match wins. Every
+card's numbers for the model (10 MB) are published beside the picture index
+by the weekly build, so new sets are found without retraining; until they
+have downloaded, the fingerprints are used as before. A clear match by the
+model (0.75 or more, 0.15 ahead of the next card) is what Trust clear
+picture matches takes without reading.
+
 **Not waiting on pokemontcg.io.** Every English card's details (name,
 number, set, HP, attacks, pictures — 0.8 MB) are published beside the
 picture index and kept on this machine, so a card's printings are found in

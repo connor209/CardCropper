@@ -521,6 +521,65 @@ def quick_checks():
     check(live.picture_candidates(frame, None, detect=False, index=idx) is None, "detect off")
 
 
+def model_checks(work):
+    """The picture model: every card's numbers, searched with the frame's — outline or not."""
+    from cardcropper import card_index as ci
+    import numpy as np
+    ids = [f"other-{i}" for i in range(6)] + [p["id"] for p in PRINTINGS] + ["raichu-1"]
+    names = ["Other"] * 6 + ["Pikachu"] * 5 + ["Raichu"]
+    load = ART.__getitem__
+    # The logic, with a stand-in model: a vector per card, the frame "is" set3-25.
+    vecs = np.eye(len(ids), dtype=np.float32)
+    target = ids.index("set3-25")
+    fake = lambda img: vecs[target]                         # noqa: E731
+    nums = ci.Numbers(ids, names, vecs, {"model": "test"})
+    frame, quad = framed(ART["img3.png"])
+    q = live.picture_candidates(frame, None, detect=False, numbers=nums, model=fake,
+                                get=PrintingsGet(), load_image=load)
+    check(q is not None and q["cards"][0].id == "set3-25" and q["found_by"] == "loose crop"
+          and q["by"] == "model" and q["fp"] is None and q["decisive"],
+          ("no outline needed with the model", q and (q["found_by"], q["by"], q["decisive"])))
+    near = np.zeros(len(ids), np.float32); near[target] = 0.8; near[target + 1] = 0.75
+    q = live.picture_candidates(frame, quad, numbers=nums, model=lambda img: near,
+                                get=PrintingsGet(), load_image=load)
+    check(q is not None and q["found_by"] == "outline" and q["fp"] is not None
+          and not q["decisive"], ("two close: not trusted", q and q["decisive"]))
+    check(live.picture_candidates(frame, quad, numbers=nums, get=PrintingsGet(), load_image=load,
+                                  model=lambda img: np.full(len(ids), 0.1, np.float32)) is None,
+          "nothing like any card: nothing offered")
+    c = SeqClient()
+    res = live.run(frame, client_=c, detect=False, numbers=nums, model=fake, get=PrintingsGet(),
+                   load_image=load, price_for=fake_price, trust_picture=True)
+    check(not c.sent and res.card is not None and res.card.id == "set3-25"
+          and res.method == "picture only", (len(c.sent), res.method, res.error))
+
+    # The real model, when this OpenCV can run it.
+    m = ci.embedder()
+    if m is None:
+        print("live smoke: picture model not loadable here, real-model checks skipped")
+        return
+    e = m(ART["img3.png"])
+    check(e.shape == (256,) and abs(float(np.linalg.norm(e)) - 1) < 1e-3, e.shape)
+    pics = [synthetic(i) for i in range(400, 406)] + [ART[f"img{i}.png"] for i in range(1, 6)] \
+        + [ART["raichu.png"]]
+    real = ci.Numbers(ids, names, np.stack([m(p) for p in pics]), {"model": m.id})
+    check(real.search(m(frame.crop(quad.points.min(0).astype(int).tolist()
+                                   + quad.points.max(0).astype(int).tolist())), k=3)[0][0]
+          == "set3-25", "the real model finds the card in a loose box")
+    # Numbers made by another model are never used; ours are.
+    os.makedirs(ci.folder(), exist_ok=True)
+    ci.Numbers(ids, names, real.emb, {"model": "someone-else"}).save(ci.numbers_path())
+    ci.reset()
+    check(ci.card_numbers(fetch=False) is None, "numbers from another model refused")
+    real.save(ci.numbers_path())
+    ci.reset()
+    got = ci.card_numbers(fetch=False)
+    check(got is not None and len(got) == len(ids), "our own numbers loaded")
+    check("Picture model" in ci.describe_model(), ci.describe_model())
+    os.remove(ci.numbers_path())
+    ci.reset()
+
+
 def sighting_checks(work):
     """Reads marked right teach the index how the card looks on the stream."""
     from cardcropper import card_index as ci
@@ -1227,6 +1286,7 @@ def main():
         index_checks(work)
         pick_run_checks()
         quick_checks()
+        model_checks(work)
         sighting_checks(work)
         card_data_checks(work)
         detector_card_checks()

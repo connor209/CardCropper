@@ -21,13 +21,16 @@ Two uses (live.py):
 
 import atexit
 import gzip
+import hashlib
 import json
 import os
+import sys
 import threading
 import time
 import urllib.request
 
 import numpy as np
+from PIL import Image
 
 from . import catalog
 
@@ -325,6 +328,157 @@ def card_data(fetch=None):
         return _data or None
 
 
+# ---------------------------------------------------------------- the picture model
+
+#: The card picture model (tools/train_embed): a card picture in, 256 numbers
+#: out, the same numbers for every view of a card — tilted, glared, sleeved,
+#: or boxed loosely. It ships with the app; every catalogue card's numbers
+#: are published beside the index by the weekly build (tools/embed_cards.py),
+#: made with this same model (checked by its id).
+MODEL_FILE = "card-embed.onnx"
+NUMBERS_FILE = "card-embed-pokemon.npz"
+NUMBERS_URL = INDEX_URL.rsplit("/", 1)[0] + "/" + NUMBERS_FILE
+MODEL_SIZE = (160, 224)                 # width, height the model takes
+
+
+def model_path():
+    """The model file: beside the code, or unpacked from the .exe."""
+    base = getattr(sys, "_MEIPASS", None) or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    return os.path.join(base, "models", MODEL_FILE)
+
+
+def model_id(path=None):
+    """A short id for the model file, so numbers made by another model are never mixed in."""
+    path = path or model_path()
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+class Embedder:
+    """The model, run by OpenCV: a card picture → 256 numbers of length 1."""
+
+    def __init__(self, path=None):
+        import cv2
+        self.path = path or model_path()
+        self.id = model_id(self.path)
+        self.net = cv2.dnn.readNetFromONNX(self.path)
+        self._lock = threading.Lock()   # one picture at a time through the net
+
+    def __call__(self, img):
+        a = np.asarray(img.convert("RGB").resize(MODEL_SIZE, Image.BILINEAR), np.uint8)[None]
+        with self._lock:
+            self.net.setInput(a)
+            e = np.array(self.net.forward()[0], np.float32)
+        return e / (np.linalg.norm(e) + 1e-9)
+
+
+class Numbers:
+    """Every catalogue card's numbers from the model, searchable by one picture's numbers."""
+
+    def __init__(self, ids, names, emb, meta=None):
+        self.ids = [str(i) for i in ids]
+        self.names = [str(n) for n in names]
+        self.emb = np.asarray(emb, np.float32)
+        self.meta = dict(meta or {})
+        self._pos = {i: n for n, i in enumerate(self.ids)}
+
+    def __len__(self):
+        return len(self.ids)
+
+    @classmethod
+    def load(cls, path):
+        with np.load(path, allow_pickle=False) as z:
+            meta = {k[5:]: str(z[k]) for k in z.files if k.startswith("meta_")}
+            return cls(z["ids"], z["names"], z["emb"], meta)
+
+    def save(self, path):
+        tmp = path + ".part.npz"
+        np.savez_compressed(tmp, ids=np.array(self.ids), names=np.array(self.names),
+                            emb=self.emb.astype(np.float16),
+                            **{"meta_" + k: np.array(v) for k, v in self.meta.items()})
+        os.replace(tmp, path)
+
+    def search(self, e, k=20):
+        """The k closest cards: [(card id, name, similarity)], best first."""
+        if e is None or not len(self):
+            return []
+        s = self.emb @ np.asarray(e, np.float32)
+        top = np.argpartition(-s, min(k, len(s) - 1))[:k]
+        top = top[np.argsort(-s[top])]
+        return [(self.ids[n], self.names[n], float(s[n])) for n in top]
+
+    def similarity(self, e, card_ids):
+        """{card id: similarity} for those of `card_ids` it has."""
+        e = np.asarray(e, np.float32)
+        return {i: float(self.emb[self._pos[i]] @ e) for i in card_ids if i in self._pos}
+
+
+def numbers_path():
+    return os.path.join(folder(), NUMBERS_FILE)
+
+
+_model = None
+_numbers = None
+_model_lock = threading.Lock()
+
+
+def embedder():
+    """The model, loaded once; None when it is missing or this OpenCV cannot run it."""
+    global _model
+    with _model_lock:
+        if _model is None:
+            try:
+                _model = Embedder() if os.path.exists(model_path()) else False
+            except Exception:                               # noqa: BLE001
+                _model = False
+        return _model or None
+
+
+def card_numbers(fetch=None):
+    """
+    Every card's numbers for the model the app carries, or None (not
+    downloaded yet, or made by a different model — then the picture search
+    falls back to fingerprints).
+    """
+    global _numbers
+    fetch = AUTO_FETCH if fetch is None else fetch
+    model = embedder()
+    if model is None:
+        return None
+    with _model_lock:
+        if _numbers is not None:
+            return _numbers or None
+        path = numbers_path()
+
+        def ours(p):
+            n = Numbers.load(p)
+            if n.meta.get("model") != model.id:
+                raise ValueError("card numbers made by another model")
+            return n
+        stale = not os.path.exists(path) or time.time() - os.path.getmtime(path) > CHECK_EVERY
+        if not stale:
+            try:
+                ours(path)
+            except Exception:                               # noqa: BLE001
+                stale = True                # e.g. the app was updated with a new model
+        if fetch and stale:
+            try:
+                download(NUMBERS_URL, path, check=ours)
+            except Exception:                               # noqa: BLE001
+                if os.path.exists(path):
+                    os.utime(path)
+        if not os.path.exists(path) and not fetch:
+            return None                     # not downloaded yet: look again next time
+        try:
+            _numbers = ours(path)
+        except Exception:                                   # noqa: BLE001
+            _numbers = False
+        return _numbers or None
+
+
 def current(fetch=None):
     """
     The index the app searches: the published one plus this machine's
@@ -366,12 +520,13 @@ def current(fetch=None):
 
 def reset():
     """Forget the loaded index and card details (tests; after a download)."""
-    global _loaded, _dirty, _extras_index, _data
+    global _loaded, _dirty, _extras_index, _data, _numbers
     with _loaded_lock:
         _loaded = None
         _extras_index = None
         _dirty = 0
     _data = None
+    _numbers = None
 
 
 def learn(card, img, save_every=20):
@@ -470,3 +625,15 @@ def describe(idx=None):
     built = idx.meta.get("built", "")
     return (f"Picture index: {len(idx):,} cards" + (f" (built {built})" if built else "")
             + ".")
+
+
+def describe_model():
+    """One line for the page: whether the picture model is in use."""
+    if embedder() is None:
+        return ""
+    n = _numbers or None
+    if n is None:
+        return "Picture model: waiting for the card numbers — matching by fingerprint meanwhile."
+    return (f"Picture model: {len(n):,} cards" +
+            (f" (built {n.meta['built']})" if n.meta.get("built") else "") +
+            " — finds the card even without its outline.")

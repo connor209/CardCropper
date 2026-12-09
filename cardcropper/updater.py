@@ -206,6 +206,7 @@ def install(zip_path, root=ROOT, expected=None):
             if os.path.isfile(src):
                 shutil.copyfile(src, os.path.join(root, name))
         _swap_folder(staging, root, EXTENSION)
+        _swap_folder(staging, root, MODELS)
         return _read(os.path.join(root, "requirements.txt")) != old_req
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -232,6 +233,8 @@ def _replace(src, dst):
 #: so it stays in step with the change files the app writes; Chrome then needs
 #: its reload button pressed on chrome://extensions to pick the new copy up.
 EXTENSION = "extension"
+#: The card picture model (cardcropper/card_index.py), swapped the same way.
+MODELS = "models"
 
 
 def _swap_folder(staging, root, name):

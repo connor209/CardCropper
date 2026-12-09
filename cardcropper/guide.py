@@ -182,7 +182,9 @@ Every card read is listed here and kept in live-lookups.csv. Pick one for eBay s
 listings, Card lookup (all its printings), or UK sold prices on the Market page.
 
 The picture index (downloaded by itself, about 3 MB) lets it compare every printing at once,
-and find a card by its picture alone when the name cannot be read.
+and find a card by its picture alone when the name cannot be read. The picture model the app
+carries does that comparison, and finds the card even without an outline — in a toploader
+or a hand; every card's numbers for it (about 10 MB) download by themselves the first time.
 
 A Pokémon card's closest picture shows at once; one request then reads and confirms it.
 Trust clear picture matches skips that request when the picture leaves no doubt. Reads

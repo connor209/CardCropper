@@ -3,7 +3,8 @@ name: Build card index
 # The picture index Live lookup searches (cardcropper/card_index.py): every
 # English Pokémon card's catalogue picture, fingerprinted, in one small file —
 # and every card's details beside it, so a card is found by name without
-# waiting on pokemontcg.io.
+# waiting on pokemontcg.io, and every card's numbers from the picture model
+# (models/card-embed.onnx), so new sets are found by picture without retraining.
 # Published as the "card-index" release, which the app downloads and checks
 # for a newer copy weekly. Rebuilt weekly to pick up new sets, or by hand.
 #
@@ -18,7 +19,9 @@ on:
     branches: ["main"]
     paths:
       - "tools/build_card_index.py"
+      - "tools/embed_cards.py"
       - "cardcropper/card_index.py"
+      - "models/card-embed.onnx"
       - ".github/workflows/build-card-index.yml"
   schedule:
     - cron: "17 4 * * 1"        # 04:17 UTC every Monday, to pick up new sets soon
@@ -42,7 +45,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install pillow numpy
+        run: pip install pillow numpy opencv-python-headless
 
       # The ~20,000 pictures, kept between runs so a rebuild only fetches new cards.
       - uses: actions/cache@v4
@@ -54,12 +57,17 @@ jobs:
       - name: Build the index
         run: python tools/build_card_index.py --out card-index-pokemon.npz --data card-data-pokemon.json.gz --images card-index-images
 
+      # Every card's numbers from the picture model the app carries.
+      - name: Card numbers for the picture model
+        run: python tools/embed_cards.py --index card-index-pokemon.npz --images card-index-images --out card-embed-pokemon.npz
+
       - uses: actions/upload-artifact@v4
         with:
           name: card-index
           path: |
             card-index-pokemon.npz
             card-data-pokemon.json.gz
+            card-embed-pokemon.npz
           if-no-files-found: error
 
   release:
@@ -78,7 +86,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete card-index --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
-          gh release create card-index card-index-pokemon.npz card-data-pokemon.json.gz \
+          gh release create card-index card-index-pokemon.npz card-data-pokemon.json.gz card-embed-pokemon.npz \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --prerelease \
             --title "Card picture index" \
             --notes "The picture index Live lookup downloads by itself. Not an app build — the app is in the latest release."

@@ -23,7 +23,8 @@ a = Analysis(
     [os.path.join(ROOT, "entry.py")],
     pathex=[ROOT],
     binaries=[],
-    datas=[],
+    # The card picture model (cardcropper/card_index.py finds it under models/).
+    datas=[(os.path.join(ROOT, "models", "card-embed.onnx"), "models")],
     # Pillow finds Tk through this shim, and PyInstaller cannot see the import
     # because it happens inside a try/except at runtime.
     # The build stamp CI writes before building, which the updater imports
