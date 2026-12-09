@@ -1205,8 +1205,23 @@ details; the index and details are rebuilt weekly.
 
 **It learns your streams.** Marking a read **right** in Review… keeps the
 card as it looked on the stream as another picture of it (up to eight per
-card), so the same card under the same seller's lights is found more surely
-next time. Marking it wrong again, or clearing the mark, forgets it.
+card) — as the picture model sees it, however it was cut out, and as a
+fingerprint when it was cut out along its outline — so the same card under
+the same seller's lights is found more surely next time. Marking it wrong
+again, or clearing the mark, forgets it.
+
+**Reprints with the same picture.** About 4% of cards (876) have a twin: the
+same card reprinted in another set, usually pixel for pixel but for the set
+symbol and number. No picture can tell those apart at stream quality (a
+detailed comparison was tried: right seven times in ten), so when the closest
+match has one the panel says "same picture as … other printings — the set
+number settles it", such a match is never taken without reading, and the
+read's set code and number pick the printing.
+
+**The sharpest frame.** While a card is held still the last few frames are
+kept, and the sharpest of them (least motion blur, a stream encoder's best
+frame) is the one read. A card that settles while the last one is still being
+read is read straight after it, not skipped.
 
 **Modifiers, for what the stream cannot show.** Under each card read, the
 panel beside the frame has a row of buttons — **Reverse Holo**, **Holo**,

@@ -40,6 +40,7 @@ INTERVAL_MS = 250        # how often the screen is looked at
 OUTLINE = "#22c55e"      # the card's outline, once it is held still
 OUTLINE_MOVING = "#facc15"
 MIN_GAP = 1.5            # seconds between two lookups, at least
+STILL_FRAMES = 8         # frames kept while a card holds still; the sharpest is read
 PANEL_W = 320
 SALE_FRAME = "#9333ea"   # the sale box, so the two frames are not mixed up
 SALE_SOLD = "#1a7f37"
@@ -213,8 +214,10 @@ class ResultPanel:
         if card.set_total and num.isdigit():
             num = f"{num}/{card.set_total}"
         self.name.configure(text=f"{card.name} {num} · {card.set_name}")
-        self.status.configure(text=f"Closest picture\nlikeness {sim:.2f}\n"
-                                   f"of {len(quick['hits'])} candidates")
+        twins = quick.get("twins", 0)
+        self.status.configure(text=f"Closest picture\nlikeness {sim:.2f}\n" + (
+            f"same picture as {twins} other\nprinting{'s' if twins > 1 else ''} — the\n"
+            "set number settles it" if twins else f"of {len(quick['hits'])} candidates"))
         self.price.configure(text="Reading the card to confirm…", fg=ui.C["muted"])
         self.lines.configure(text="")
         self._tiles([])
@@ -370,6 +373,7 @@ class LiveOverlay:
         self.closed = False
         self._drag = None
         self.state = ""
+        self._still = []         # (sharpness, frame, outline) since the card stopped moving
         self._frame_colour = FRAME
 
         w = self.win = tk.Toplevel(master)
@@ -567,11 +571,27 @@ class LiveOverlay:
                 self.tracker = type(self.tracker)()     # switched off: start afresh next time
         self.quad = quad
         self._draw_quad(quad, card_state)
-        if self._busy():
-            return
         state = card_state if quad is not None else frame_state
+        if self._busy():
+            if state == "new":
+                # Settled while the last card is still being read: not "seen"
+                # yet — read it as soon as that read is done.
+                (self.tracker if quad is not None else self.detector).reset()
+            if state in ("waiting", "new", "same"):
+                self._keep_still(img, quad)
+            else:
+                self._still = []
+            return
         self.state = state
+        if state in ("waiting", "new"):
+            self._keep_still(img, quad)
+        else:
+            self._still = []
         if state == "new" and now - self.last_call >= MIN_GAP:
+            # The sharpest of the frames it was held still for; on a tie, the newest.
+            _, img, quad = max(reversed(self._still), key=lambda f: f[0]) \
+                if self._still else (0, img, quad)
+            self._still = []
             self._start(img, quad)
         elif state == "new":
             # Too soon after the last read: forget it, read it on a later tick.
@@ -582,6 +602,14 @@ class LiveOverlay:
                           "blank": "Live lookup · nothing in view",
                           "same": f"Live lookup · watching ({self.count} read)"}
                          .get(state, "Live lookup"))
+
+    def _keep_still(self, img, quad):
+        """A frame of the card held still, with how sharp it is (the last few are kept)."""
+        try:
+            self._still.append((live.sharpness(img, quad), img, quad))
+        except Exception:                                   # noqa: BLE001
+            self._still.append((0.0, img, quad))
+        del self._still[:-STILL_FRAMES]
 
     def _draw_quad(self, quad, state):
         """The card's outline on the frame: yellow while it moves, green once still."""

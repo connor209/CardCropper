@@ -10,6 +10,7 @@ overlay itself is built, fed a fake screen and closed.
 
 import json
 import os
+import time
 import shutil
 import sys
 import tempfile
@@ -31,6 +32,14 @@ def check(cond, msg):
 
 
 def detector_checks():
+    from PIL import ImageFilter
+    sharp = synthetic(7)
+    soft = sharp.filter(ImageFilter.GaussianBlur(2.5))
+    check(live.sharpness(sharp) > 2 * live.sharpness(soft),
+          ("the sharper frame scores higher", live.sharpness(sharp), live.sharpness(soft)))
+    frame, quad = framed(sharp)
+    check(live.sharpness(frame, quad) > live.sharpness(frame.filter(ImageFilter.GaussianBlur(2)), quad),
+          "inside the outline too")
     d = live.StillDetector()
     a, b = synthetic(1), synthetic(2)
     t = 0.0
@@ -544,6 +553,10 @@ def model_checks(work):
                                 get=PrintingsGet(), load_image=load)
     check(q is not None and q["found_by"] == "outline" and q["fp"] is not None
           and not q["decisive"], ("two close: not trusted", q and q["decisive"]))
+    twin = np.zeros(len(ids), np.float32); twin[target] = 0.95; twin[target + 1] = 0.94
+    q = live.picture_candidates(frame, quad, numbers=nums, model=lambda img: twin,
+                                get=PrintingsGet(), load_image=load)
+    check(q["twins"] == 1 and not q["decisive"], ("a same-picture reprint: not trusted", q["twins"]))
     check(live.picture_candidates(frame, quad, numbers=nums, get=PrintingsGet(), load_image=load,
                                   model=lambda img: np.full(len(ids), 0.1, np.float32)) is None,
           "nothing like any card: nothing offered")
@@ -576,7 +589,26 @@ def model_checks(work):
     got = ci.card_numbers(fetch=False)
     check(got is not None and len(got) == len(ids), "our own numbers loaded")
     check("Picture model" in ci.describe_model(), ci.describe_model())
+
+    # Marked right in Review: kept as the model sees it, loose crop or not.
+    loose = frame.crop((150, 40, 490, 440))
+    check(ci.remember("set2-25", "Pikachu", loose, "r1", fingerprint=False), "kept for the model")
+    check("set2-25~seen-r1" in got and got.search(m(loose), k=3)[0][0] == "set2-25"
+          and len({h[0] for h in got.search(m(loose), k=5)}) == 5,
+          ("a sighting counts for its card, once", got.search(m(loose), k=5)))
+    for n in range(ci.MAX_SIGHTINGS + 2):
+        ci.remember("set2-25", "Pikachu", loose, f"r{n + 2}", fingerprint=False)
+    check(len(got.sightings("set2-25")) == ci.MAX_SIGHTINGS, got.sightings("set2-25"))
+    check(not ci.remember("nope-1", "Nope", loose, "x", fingerprint=False), "only known cards")
+    check(os.path.exists(ci.numbers_extras_path()), "kept on this machine")
+    ci.reset()
+    again = ci.card_numbers(fetch=False)
+    check(again is not None and len(again.sightings("set2-25")) == ci.MAX_SIGHTINGS,
+          "sightings come back with the numbers")
+    check(ci.forget("set2-25", f"r{ci.MAX_SIGHTINGS + 3}")
+          and f"set2-25~seen-r{ci.MAX_SIGHTINGS + 3}" not in again, "forgotten")
     os.remove(ci.numbers_path())
+    os.remove(ci.numbers_extras_path())
     ci.reset()
 
 
@@ -1097,8 +1129,11 @@ def window_checks(work):
 
         calls = []
 
+        read_frames = []
+
         def runner(img, game="auto", quad=None, detect=True, **kw):
             calls.append(game)
+            read_frames.append(img)
             pika = synthetic(1)
             return live.lookup(pika_reading(), img, get=FakeGet(),
                                load_image=lambda url: pika, price_for=fake_price)
@@ -1128,6 +1163,7 @@ def window_checks(work):
             root.after(20)
             deadline -= 1
         check(len(got) == 2, f"two different cards held still → two lookups, got {len(got)}")
+        check(len(read_frames) == 2, "both cards read")
         while not all(r.uk.get("price") for r in got) and deadline:
             root.update()
             root.after(20)
@@ -1257,6 +1293,34 @@ def window_checks(work):
         check("live_geometry" in folders.load_settings(), "frame position remembered")
         check(ov.sale_box.closed and folders.load_settings().get("live_sale_open") is True,
               "the sale box shuts with the overlay, and opens with it next time")
+
+        # Of the frames a card is held still for, the sharpest is read — and a
+        # card that settles while the last one is being read is still read.
+        from PIL import ImageFilter
+        crisp = synthetic(2)
+        soft = crisp.filter(ImageFilter.GaussianBlur(0.6))
+        seq = [synthetic(1)] * 5 + [soft, crisp, soft] + [soft] * 20
+        seen, read = [], []
+
+        def slow_runner(img, **kw):
+            read.append(img)
+            time.sleep(0.6 if len(read) == 1 else 0)    # the second card settles meanwhile
+            return live.lookup(pika_reading(), img, get=FakeGet(),
+                               load_image=lambda url: synthetic(1), price_for=fake_price)
+        ov2 = LiveOverlay(root, game=lambda: "auto", on_result=lambda r: None,
+                          on_close=lambda *a: None, geometry="320x440+40+40", runner=slow_runner,
+                          grabber=lambda box: (seen.append(1),
+                                               seq[min(len(seen) - 1, len(seq) - 1)])[1],
+                          uk=lambda: False, track=lambda: False, snapshots=lambda: False)
+        ov2.detector.HOLD = 0.6
+        for _ in range(400):
+            root.update()
+            root.after(20)
+            if len(read) >= 2 and not ov2._busy():
+                break
+        check(len(read) == 2, f"both cards read, one settling during the other's read: {len(read)}")
+        check(len(read) == 2 and read[1] is crisp, "of the frames held still, the sharpest is read")
+        ov2.close()
     finally:
         folders._settings_path = orig
         live.settings_dir = orig_dir

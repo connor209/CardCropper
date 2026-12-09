@@ -383,10 +383,47 @@ class Numbers:
         self.names = [str(n) for n in names]
         self.emb = np.asarray(emb, np.float32)
         self.meta = dict(meta or {})
-        self._pos = {i: n for n, i in enumerate(self.ids)}
+        self._reindex()
 
     def __len__(self):
         return len(self.ids)
+
+    def __contains__(self, card_id):
+        return card_id in self._pos
+
+    def _reindex(self):
+        self._pos = {i: n for n, i in enumerate(self.ids)}
+        # Like the fingerprint index: a card's catalogue picture, plus how it
+        # looked on a stream when a read of it was marked right ("…~seen-…").
+        self._alias = {}
+        for n, i in enumerate(self.ids):
+            self._alias.setdefault(base_id(i), []).append(n)
+
+    def add(self, card_id, name, e):
+        e = np.asarray(e, np.float32).reshape(1, -1)
+        if card_id in self._pos:
+            self.emb[self._pos[card_id]] = e[0]
+            return
+        self.ids.append(card_id)
+        self.names.append(name)
+        self.emb = np.vstack([self.emb, e]) if len(self.emb) else e
+        self._reindex()
+
+    def remove(self, card_id):
+        n = self._pos.get(card_id)
+        if n is None:
+            return False
+        del self.ids[n], self.names[n]
+        self.emb = np.delete(self.emb, n, axis=0)
+        self._reindex()
+        return True
+
+    def sightings(self, card_id):
+        return [i for i in self.ids if i.startswith(card_id + "~seen-")]
+
+    def merge(self, other):
+        for i, name, e in zip(other.ids, other.names, other.emb):
+            self.add(i, name, e)
 
     @classmethod
     def load(cls, path):
@@ -406,22 +443,40 @@ class Numbers:
         if e is None or not len(self):
             return []
         s = self.emb @ np.asarray(e, np.float32)
-        top = np.argpartition(-s, min(k, len(s) - 1))[:k]
-        top = top[np.argsort(-s[top])]
-        return [(self.ids[n], self.names[n], float(s[n])) for n in top]
+        want = min(len(s), k * 2 + MAX_SIGHTINGS)
+        top = np.argpartition(-s, want - 1)[:want] if want < len(s) else np.arange(len(s))
+        out, seen = [], set()
+        for n in top[np.argsort(-s[top])]:
+            cid = base_id(self.ids[n])      # a sighting counts for its card, once
+            if cid not in seen:
+                seen.add(cid)
+                out.append((cid, self.names[n], float(s[n])))
+                if len(out) >= k:
+                    break
+        return out
 
     def similarity(self, e, card_ids):
-        """{card id: similarity} for those of `card_ids` it has."""
+        """{card id: similarity} for those of `card_ids` it has (its closest picture)."""
         e = np.asarray(e, np.float32)
-        return {i: float(self.emb[self._pos[i]] @ e) for i in card_ids if i in self._pos}
+        return {i: float(max(self.emb[n] @ e for n in self._alias[i]))
+                for i in card_ids if i in self._alias}
 
 
 def numbers_path():
     return os.path.join(folder(), NUMBERS_FILE)
 
 
+#: How cards marked right in Review looked on the stream, as the model sees them.
+NUMBERS_EXTRAS_FILE = "card-embed-extras.npz"
+
+
+def numbers_extras_path():
+    return os.path.join(folder(), NUMBERS_EXTRAS_FILE)
+
+
 _model = None
 _numbers = None
+_numbers_extras = None
 _model_lock = threading.Lock()
 
 
@@ -476,7 +531,22 @@ def card_numbers(fetch=None):
             _numbers = ours(path)
         except Exception:                                   # noqa: BLE001
             _numbers = False
+        if _numbers:
+            _numbers.merge(_model_extras(model))
         return _numbers or None
+
+
+def _model_extras(model):
+    """This machine's sightings for the model (none when they were made by another model)."""
+    global _numbers_extras
+    if _numbers_extras is None or _numbers_extras.meta.get("model") != model.id:
+        try:
+            _numbers_extras = Numbers.load(numbers_extras_path())
+            if _numbers_extras.meta.get("model") != model.id:
+                raise ValueError("made by another model")
+        except Exception:                                   # noqa: BLE001
+            _numbers_extras = Numbers([], [], np.zeros((0, 256), np.float32), {"model": model.id})
+    return _numbers_extras
 
 
 def current(fetch=None):
@@ -520,13 +590,14 @@ def current(fetch=None):
 
 def reset():
     """Forget the loaded index and card details (tests; after a download)."""
-    global _loaded, _dirty, _extras_index, _data, _numbers
+    global _loaded, _dirty, _extras_index, _data, _numbers, _numbers_extras
     with _loaded_lock:
         _loaded = None
         _extras_index = None
         _dirty = 0
     _data = None
     _numbers = None
+    _numbers_extras = None
 
 
 def learn(card, img, save_every=20):
@@ -549,28 +620,49 @@ def learn(card, img, save_every=20):
 _extras_index = None
 
 
-def remember(card_id, name, img, tag):
+def remember(card_id, name, img, tag, fingerprint=True):
     """
     A read marked right in Review: keep how the card looked on the stream as
-    another fingerprint of it, so the next time it is shown — same seller,
-    same lighting, same sleeve — the picture search finds it more surely.
-    Kept with this machine's extras; at most MAX_SIGHTINGS per card.
+    another picture of it, so the next time it is shown — same seller, same
+    lighting, same sleeve — the picture search finds it more surely. Kept
+    with this machine's extras; at most MAX_SIGHTINGS per card.
+
+    Kept as the picture model sees it (any crop: the model copes with a
+    loose one), and as a fingerprint too when `fingerprint` (a card cut out
+    along its outline — a loose crop is too rough a fingerprint).
     """
     global _dirty
-    idx = current(fetch=False)
-    if idx is None or img is None or card_id not in idx:
-        return False                # only cards the index knows (English Pokémon)
+    if img is None:
+        return False
     sid = f"{card_id}~seen-{tag}"
-    fp = catalog.fingerprint(img)
-    extras = _extras()
-    for target in (idx, extras):
-        old = [i for i in target.sightings(card_id) if i != sid]
-        for i in old[:max(0, len(old) - MAX_SIGHTINGS + 1)]:
-            target.remove(i)
-        target.add(sid, name, fp)
-    _dirty += 1
-    flush()
-    return True
+    kept = False
+    model = embedder()
+    idx = current(fetch=False)
+    if model is not None:
+        nums = card_numbers(fetch=False)
+        # Only cards the catalogue has (English Pokémon).
+        if card_id in (nums if nums is not None else idx if idx is not None else ()):
+            e = model(img)
+            with _model_lock:
+                for target in [t for t in (nums, _model_extras(model)) if t is not None]:
+                    old = [i for i in target.sightings(card_id) if i != sid]
+                    for i in old[:max(0, len(old) - MAX_SIGHTINGS + 1)]:
+                        target.remove(i)
+                    target.add(sid, name, e)
+            kept = True
+    if fingerprint and idx is not None and card_id in idx:
+        fp = catalog.fingerprint(img)
+        extras = _extras()
+        for target in (idx, extras):
+            old = [i for i in target.sightings(card_id) if i != sid]
+            for i in old[:max(0, len(old) - MAX_SIGHTINGS + 1)]:
+                target.remove(i)
+            target.add(sid, name, fp)
+        kept = True
+    if kept:
+        _dirty += 1
+        flush()
+    return kept
 
 
 def forget(card_id, tag):
@@ -581,6 +673,12 @@ def forget(card_id, tag):
     for target in (current(fetch=False), _extras()):
         if target is not None and target.remove(sid):
             gone = True
+    model = embedder()
+    if model is not None:
+        with _model_lock:
+            for target in (_numbers or None, _model_extras(model)):
+                if target is not None and target.remove(sid):
+                    gone = True
     if gone:
         _dirty += 1
         flush()
@@ -600,9 +698,13 @@ def _extras():
 def flush():
     """Write this machine's extra fingerprints out (on close, and every so often)."""
     global _dirty
-    if _extras_index is not None and _dirty:
+    if _dirty:
         try:
-            _extras_index.save(extras_path())
+            if _extras_index is not None:
+                _extras_index.save(extras_path())
+            if _numbers_extras is not None:
+                os.makedirs(folder(), exist_ok=True)
+                _numbers_extras.save(numbers_extras_path())
             _dirty = 0
         except OSError:
             pass

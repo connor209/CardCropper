@@ -134,6 +134,28 @@ def thumb(img, size=48):
                       dtype=np.float32)
 
 
+def sharpness(img, quad=None, size=360):
+    """
+    How sharp a frame is (or the card in it, inside `quad`): the spread of
+    its edges — higher is sharper. A stream's frames differ a lot (motion
+    blur, the encoder's keyframes), so of the frames a card was held still
+    for, the sharpest is the one worth reading.
+    """
+    if quad is not None:
+        pts = np.asarray(quad.points)
+        x0, y0 = np.maximum(pts.min(0), 0)
+        x1, y1 = pts.max(0)
+        if x1 - x0 > 20 and y1 - y0 > 20:
+            img = img.crop((int(x0), int(y0), int(x1), int(y1)))
+    g = img.convert("L")
+    if max(g.size) > size:
+        k = size / max(g.size)
+        g = g.resize((max(1, int(g.width * k)), max(1, int(g.height * k))), Image.BILINEAR)
+    a = np.asarray(g, np.float32)
+    lap = (a[1:-1, 2:] + a[1:-1, :-2] + a[2:, 1:-1] + a[:-2, 1:-1] - 4 * a[1:-1, 1:-1])
+    return float(lap.var()) if lap.size else 0.0
+
+
 class StillDetector:
     """
     Feed it frames; it says when a new card has been held still.
@@ -1365,6 +1387,8 @@ MODEL_FLOOR = 0.55
 #: picture, which only the set code and number tell apart).
 MODEL_TRUST_SIM = 0.75
 MODEL_TRUST_GAP = 0.15
+#: Another printing this close, of the same name: the same picture reprinted.
+TWIN_GAP = 0.03
 
 
 def picture_candidates(frame, quad=None, detect=True, index="auto", get=None,
@@ -1443,7 +1467,14 @@ def picture_candidates(frame, quad=None, detect=True, index="auto", get=None,
              for c in cards]
     top = hits[0][2]
     second = hits[1][2] if len(hits) > 1 else 0.0
+    # Reprints with the same picture: only the set code and number (read by
+    # the model) tell them apart — at stream quality a picture cannot (68%
+    # of such pairs differ by a few pixels of print; tried, and right only
+    # seven times in ten).
+    twins = [h for h in hits[1:] if top - h[2] <= TWIN_GAP and h[1] == hits[0][1]] \
+        if use_model else []
     return {"card_img": card_img, "found_by": found_by, "fp": fp, "hits": hits,
+            "twins": len(twins),
             "cards": cards, "extras": extras, "short": short,
             "decisive": top >= trust_sim and top - second >= trust_gap,
             "by": "model" if use_model else "fingerprint",
@@ -1793,9 +1824,10 @@ LEARN_FROM = ("outline", "near the reading")
 def learn_from(folder, d):
     """
     Marked right: the card as cut out of the stream is kept as another
-    picture of the card it was (card_index.remember). Unmarked or marked
-    wrong: forgotten again. Only cards cut out along their outline — a loose
-    crop is too rough a picture to learn from.
+    picture of the card it was (card_index.remember): as the picture model
+    sees it, whatever the crop, and as a fingerprint when it was cut out
+    along its outline (a loose crop is too rough a fingerprint). Unmarked or
+    marked wrong: forgotten again.
     """
     card_id = d.get("card_id")
     if not card_id:
@@ -1803,9 +1835,10 @@ def learn_from(folder, d):
     from . import card_index
     tag = os.path.basename(os.path.dirname(folder)) + "-" + os.path.basename(folder)
     try:
-        if d.get("verdict") == "right" and d.get("found_by") in LEARN_FROM:
+        if d.get("verdict") == "right":
             with Image.open(os.path.join(folder, "card.jpg")) as im:
-                return card_index.remember(card_id, d.get("name", ""), im.convert("RGB"), tag)
+                return card_index.remember(card_id, d.get("name", ""), im.convert("RGB"), tag,
+                                           fingerprint=d.get("found_by") in LEARN_FROM)
         return card_index.forget(card_id, tag)
     except Exception:                                       # noqa: BLE001
         return False
