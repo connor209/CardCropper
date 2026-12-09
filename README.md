@@ -1199,6 +1199,11 @@ reading. When Claude does read the card and picks a printing that looks
 nothing like the picture (likeness under 0.30), the read is marked to check:
 it is most likely a printing the catalogue doesn't have yet.
 
+**Keeping Claude's share small.** Cards are read by the mid-sized Claude
+model at low effort, and only the candidates close to the best picture match
+are sent to pick from — four for a clear match (on a real stream the right
+card was always among the closest four), up to twelve when it is unclear.
+
 **Not waiting on pokemontcg.io.** Every English card's details (name,
 number, set, HP, attacks, pictures — 0.8 MB) are published beside the
 picture index and kept on this machine, so a card's printings are found in

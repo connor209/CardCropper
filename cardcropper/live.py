@@ -49,9 +49,10 @@ from PIL import Image
 
 from . import catalog
 
-#: The model that reads the card. Reading a name and number off a frame is a
-#: light task, so it runs at low effort: the answer is wanted in seconds.
-MODEL = "claude-opus-5-5"
+#: The model that reads the card. Reading a name and number off a frame and
+#: picking from a few close pictures is a light task: the mid-sized model at
+#: low effort does it in seconds, at half the price of the largest.
+MODEL = "claude-sonnet-5-5"
 EFFORT = "low"
 #: Frames are downscaled to this before sending: enough to read a set number
 #: off a stream, and small enough to upload quickly.
@@ -1506,6 +1507,25 @@ def with_prices(quick, get=None, wait=0.3):
                 short=[(by_id.get(c.id, c),) + tuple(rest) for c, *rest in quick["short"]])
 
 
+#: The candidates sent to be picked from: those within this of the closest
+#: picture, at least SHEET_MIN and at most every one found. On a real stream
+#: the right card was always among the closest four, and nearly always first
+#: by a wide margin — so a clear match sends four pictures, not twelve.
+SHEET_NEAR = 0.12
+SHEET_MIN = 4
+
+
+def sheet_picks(quick):
+    """The indexes into quick["short"] worth showing to be picked from, closest first."""
+    short = quick["short"]
+    if quick.get("by") != "model" or not short:
+        return list(range(len(short)))
+    order = sorted(range(len(short)), key=lambda i: -short[i][3])
+    top = short[order[0]][3]
+    near = [i for i in order if top - short[i][3] <= SHEET_NEAR]
+    return order[:max(SHEET_MIN, len(near))]
+
+
 def identify_and_pick(img, sheet_images, game="auto", client_=None):
     """
     One request for both: read the card in the frame, and say which of the
@@ -1622,8 +1642,10 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, pictu
             try:
                 c = client_ or client()
                 if quick is not None:
+                    sent = sheet_picks(quick)
                     reading, pick, conf = identify_and_pick(
-                        frame, [im for _, im, _, _ in quick["short"]], game=game, client_=c)
+                        frame, [quick["short"][i][1] for i in sent], game=game, client_=c)
+                    pick = sent[pick] if pick is not None and 0 <= pick < len(sent) else None
                     timings["read + pick"] = time.monotonic() - t
                 else:
                     reading = identify(frame, game=game, client_=c)

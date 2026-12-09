@@ -571,6 +571,17 @@ def model_checks(work):
     q = live.picture_candidates(frame, None, detect=False, numbers=nums, model=lambda img: real,
                                 get=PrintingsGet(), load_image=load)
     check(q is not None and q["decisive"], ("a real-stream clear match is trusted", q and q["decisive"]))
+    # Only the close candidates are sent to be picked from: four for a clear match.
+    check(live.sheet_picks(q) == [0, 1, 2, 3][:len(q["short"])] or
+          len(live.sheet_picks(q)) == min(4, len(q["short"])), live.sheet_picks(q))
+    fake_short = [(None, None, 0, s) for s in (0.4, 0.62, 0.55, 0.3, 0.2, 0.58, 0.1)]
+    picks = live.sheet_picks({"by": "model", "short": fake_short})
+    check(picks == [1, 5, 2, 0], ("closest first, within 0.12 or four", picks))
+    fake_short = [(None, None, 0, s) for s in (0.6, 0.59, 0.58, 0.57, 0.56, 0.2)]
+    check(live.sheet_picks({"by": "model", "short": fake_short}) == [0, 1, 2, 3, 4],
+          "an unclear match sends every close one")
+    check(len(live.sheet_picks({"by": "fingerprint", "short": fake_short})) == 6,
+          "fingerprints: every candidate")
     # Claude's pick looking nothing like the picture: likely missing from the catalogue.
     other = next(c for c in q["cards"] if c.id not in ("set3-25", ids[target + 1]))
     pick = live.Result("12:00:00", "ok", card=other)
