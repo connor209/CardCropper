@@ -31,6 +31,35 @@ def check(cond, msg):
         raise AssertionError(msg)
 
 
+def scene_checks():
+    from PIL import ImageEnhance
+    wall, card = synthetic(3), synthetic(4)
+    held = wall.copy()
+    held.paste(card.resize((wall.width // 2, wall.height // 2)), (wall.width // 4, wall.height // 4))
+    seen = [live.scene_sig(wall)]
+    check(live.same_scene(live.scene_sig(ImageEnhance.Brightness(wall).enhance(1.15)), seen),
+          "the same view, a little brighter, is the same view")
+    check(not live.same_scene(live.scene_sig(held), seen), "a card held up in front is not")
+    check(not live.same_scene(live.scene_sig(card), seen), "nor is another picture")
+    check(not live.same_scene(live.scene_sig(wall), []), "nothing seen yet")
+
+
+def json_checks():
+    two = ('{"card_visible": true, "name": "Salvatore", "number": "212/162"}\n\n'
+           '{"pick": 2, "pick_confidence": "high"}')
+    d = live.json_answer(two)
+    check(d["name"] == "Salvatore" and d["pick"] == 2, ("both objects merged", d))
+    r = live.parse_reading('{"name": "Pikachu", "number": "25"} Note: {the frame} is blurry')
+    check(r["name"] == "Pikachu" and r["number"] == "25", ("a remark with braces after it", r))
+    r = live.parse_reading('Here you go:\n```json\n{"name": "Mew", "box": [0.1, 0.1, 0.5, 0.9]}\n```')
+    check(r["name"] == "Mew" and r["box"], r)
+    try:
+        live.json_answer("no json here")
+        check(False, "no JSON should raise")
+    except ValueError:
+        pass
+
+
 def detector_checks():
     from PIL import ImageFilter
     sharp = synthetic(7)
@@ -1436,6 +1465,8 @@ def main():
     card_index.reset()
     try:
         detector_checks()
+        scene_checks()
+        json_checks()
         reading_checks()
         lookup_checks()
         modifier_checks()

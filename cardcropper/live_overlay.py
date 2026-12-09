@@ -350,6 +350,8 @@ class LiveOverlay:
         self.uk_price = uk_price or live.uk_price
         self.uk_cache = {}              # search title -> uk dict, this session
         self.seen = {}                  # card id -> (when, Result): read this session
+        self.scenes = []                # live.scene_sig of views read lately
+        self._scene = None              # the view being read now
         self.uk_queue = queue.Queue()
         self.uk_thread = None
         self.grabber = grabber
@@ -642,6 +644,16 @@ class LiveOverlay:
 
     def _start(self, img, quad=None, fresh=False):
         self.last_call = time.monotonic()
+        try:
+            sig = live.scene_sig(img)
+        except Exception:                                   # noqa: BLE001
+            sig = None
+        if not fresh and sig is not None and live.same_scene(sig, self.scenes):
+            # The same view as one read already — the back wall between
+            # cards, most often: nothing new to read, and the last card stays.
+            self._status("Live lookup · same view as before, not read again (⟳ reads it)")
+            return
+        self._scene = sig
         self.count += 1
         only = self.pictures_only()
         self._status("Live lookup · matching the picture…" if only else
@@ -689,6 +701,9 @@ class LiveOverlay:
                         self.on_update(res)
                     continue
                 self._remember(res)
+                if self._scene is not None and res.status != "error":
+                    self.scenes = (self.scenes + [self._scene])[-live.SCENE_KEEP:]
+                self._scene = None
                 self.panel.show(res)
                 self._status(f"Live lookup · {res.label[:40]}" if res.status not in
                              ("error", "no card") else "Live lookup · watching",

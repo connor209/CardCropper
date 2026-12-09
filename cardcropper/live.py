@@ -135,6 +135,30 @@ def thumb(img, size=48):
                       dtype=np.float32)
 
 
+#: A view read before, come back: the camera on the back wall between cards.
+#: Those match one another at 0.996 and up; a card held up in front of the
+#: same wall brought them down to 0.7 or less (one real stream).
+SCENE_SAME = 0.97
+#: How many views read lately are remembered.
+SCENE_KEEP = 16
+
+
+def scene_sig(img, size=32):
+    """
+    A frame boiled down to compare whole views: a small grey copy, without
+    its top strip (where streams scroll a banner), evened out so that a
+    change of brightness alone does not count.
+    """
+    a = thumb(img, size)[size // 8:]
+    a = a - a.mean()
+    return (a / (np.linalg.norm(a) + 1e-6)).ravel()
+
+
+def same_scene(sig, scenes, near=SCENE_SAME):
+    """Is this view one of `scenes` (signatures of views read lately)?"""
+    return any(float(sig @ s) >= near for s in scenes)
+
+
 def sharpness(img, quad=None, size=360):
     """
     How sharp a frame is (or the card in it, inside `quad`): the spread of
@@ -252,12 +276,33 @@ def _jpeg_b64(img, max_side=MAX_SIDE):
     return base64.standard_b64encode(buf.getvalue()).decode("ascii")
 
 
+def json_answer(text):
+    """
+    The JSON object(s) in the model's answer, merged into one dict, or
+    raises ValueError. An answer can carry more than one object (the reading,
+    then the pick on its own) or a remark after it with braces in it.
+    """
+    text = text or ""
+    dec = json.JSONDecoder()
+    out, found, i = {}, False, text.find("{")
+    while i != -1:
+        try:
+            d, end = dec.raw_decode(text, i)
+        except ValueError:
+            i = text.find("{", i + 1)
+            continue
+        if isinstance(d, dict):
+            out.update(d)
+            found = True
+        i = text.find("{", end)
+    if not found:
+        raise ValueError(f"no JSON in the answer: {text[:200]}")
+    return out
+
+
 def parse_reading(text):
     """The model's JSON answer → a tidy dict, or raises ValueError."""
-    m = re.search(r"\{.*\}", text or "", re.S)
-    if not m:
-        raise ValueError(f"no JSON in the answer: {(text or '')[:200]}")
-    d = json.loads(m.group(0))
+    d = json_answer(text)
     out = {
         "card_visible": bool(d.get("card_visible", True)),
         "game": str(d.get("game") or "other").lower().strip(),
@@ -1007,10 +1052,10 @@ def pick_from_sheet(card_img, images, name, client_):
     if response.stop_reason == "refusal":
         raise RuntimeError("the model declined to compare the pictures")
     text = "".join(b.text for b in response.content if b.type == "text")
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
+    try:
+        d = json_answer(text)
+    except ValueError:
         return None, "low", ""
-    d = json.loads(m.group(0))
     try:
         pick = int(d.get("pick") or 0)
     except (TypeError, ValueError):
@@ -1555,9 +1600,8 @@ def identify_and_pick(img, sheet_images, game="auto", client_=None):
     text = "".join(b.text for b in response.content if b.type == "text")
     reading = parse_reading(text)
     pick, conf = None, "low"
-    m = re.search(r"\{.*\}", text, re.S)
     try:
-        d = json.loads(m.group(0))
+        d = json_answer(text)
         n = int(d.get("pick") or 0)
         pick = n - 1 if 1 <= n <= len(sheet_images) else None
         conf = str(d.get("pick_confidence") or "low").lower().strip()
@@ -2215,10 +2259,7 @@ def parse_timer(text):
 
 def parse_sale(text):
     """The model's JSON answer about the auction panel → a tidy dict, or raises ValueError."""
-    m = re.search(r"\{.*\}", text or "", re.S)
-    if not m:
-        raise ValueError(f"no JSON in the answer: {(text or '')[:200]}")
-    d = json.loads(m.group(0))
+    d = json_answer(text)
     price, cur = parse_money(d.get("price"))
     postage, pcur = parse_money(d.get("postage"))
     state = str(d.get("state") or "none").lower().strip()

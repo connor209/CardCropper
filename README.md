@@ -1199,6 +1199,12 @@ reading. When Claude does read the card and picks a printing that looks
 nothing like the picture (likeness under 0.30), the read is marked to check:
 it is most likely a printing the catalogue doesn't have yet.
 
+**The same view again is not read.** Between cards many streams go back to
+the same shot — a wall of cards behind the seller — and one card on it gets
+read every time. The overlay remembers the last few views it read and skips
+one it has seen (a card held up in front of the same wall is a different
+view, and is read); ⟳ reads it anyway.
+
 **Keeping Claude's share small.** Cards are read by the mid-sized Claude
 model at low effort, and only the candidates close to the best picture match
 are sent to pick from — four for a clear match (on a real stream the right

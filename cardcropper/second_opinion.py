@@ -90,10 +90,11 @@ def ask(crop_paths, game="pokemon", counts="", client=None):
     if response.stop_reason == "refusal":
         raise RuntimeError("the model declined to grade this card")
     text = "".join(b.text for b in response.content if b.type == "text")
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
-        raise RuntimeError(f"no JSON in the answer: {text[:200]}")
-    out = json.loads(m.group(0))
+    from .live import json_answer
+    try:
+        out = json_answer(text)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
     out["grade"] = str(out.get("grade", "")).upper()
     out["model"] = response.model
     return out
