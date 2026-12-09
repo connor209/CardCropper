@@ -1,0 +1,5 @@
+# Only for training — the app itself needs none of these.
+torch
+torchvision
+timm
+onnx

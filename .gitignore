@@ -7,3 +7,7 @@ dist/
 out/
 cardcropper/_version.py
 cardcropper.old/
+
+# card model training files (tools/train_embed)
+train-data/
+card-images/
