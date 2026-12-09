@@ -492,47 +492,61 @@ def embedder():
         return _model or None
 
 
+_fetch_lock = threading.Lock()
+
+
 def card_numbers(fetch=None):
     """
     Every card's numbers for the model the app carries, or None (not
     downloaded yet, or made by a different model — then the picture search
     falls back to fingerprints).
+
+    Only a call with `fetch` (the page, off its window's thread) downloads;
+    one without never waits for that download, so the window never freezes.
     """
     global _numbers
     fetch = AUTO_FETCH if fetch is None else fetch
     model = embedder()
     if model is None:
         return None
-    with _model_lock:
-        if _numbers is not None:
-            return _numbers or None
-        path = numbers_path()
+    if _numbers is not None:
+        return _numbers or None
+    path = numbers_path()
 
-        def ours(p):
-            n = Numbers.load(p)
-            if n.meta.get("model") != model.id:
-                raise ValueError("card numbers made by another model")
-            return n
-        stale = not os.path.exists(path) or time.time() - os.path.getmtime(path) > CHECK_EVERY
-        if not stale:
-            try:
-                ours(path)
-            except Exception:                               # noqa: BLE001
-                stale = True                # e.g. the app was updated with a new model
-        if fetch and stale:
-            try:
-                download(NUMBERS_URL, path, check=ours)
-            except Exception:                               # noqa: BLE001
-                if os.path.exists(path):
-                    os.utime(path)
-        if not os.path.exists(path) and not fetch:
-            return None                     # not downloaded yet: look again next time
+    def ours(p):
+        n = Numbers.load(p)
+        if n.meta.get("model") != model.id:
+            raise ValueError("card numbers made by another model")
+        return n
+    if fetch:
+        if not _fetch_lock.acquire(blocking=False):
+            return None                 # already being fetched
         try:
-            _numbers = ours(path)
-        except Exception:                                   # noqa: BLE001
-            _numbers = False
-        if _numbers:
-            _numbers.merge(_model_extras(model))
+            stale = not os.path.exists(path) or \
+                time.time() - os.path.getmtime(path) > CHECK_EVERY
+            if not stale:
+                try:
+                    ours(path)
+                except Exception:                           # noqa: BLE001
+                    stale = True        # e.g. the app was updated with a new model
+            if stale:
+                try:
+                    download(NUMBERS_URL, path, check=ours)
+                except Exception:                           # noqa: BLE001
+                    if os.path.exists(path):
+                        os.utime(path)
+        finally:
+            _fetch_lock.release()
+    elif _fetch_lock.locked() or not os.path.exists(path):
+        return None                     # not here yet: look again next time
+    try:
+        loaded = ours(path)
+        loaded.merge(_model_extras(model))
+    except Exception:                                       # noqa: BLE001
+        loaded = False
+    with _model_lock:
+        if _numbers is None:
+            _numbers = loaded
         return _numbers or None
 
 
@@ -730,8 +744,8 @@ def describe(idx=None):
 
 
 def describe_model():
-    """One line for the page: whether the picture model is in use."""
-    if embedder() is None:
+    """One line for the page: whether the picture model is in use (never waits)."""
+    if not _model:                      # not loaded yet, or cannot be: say nothing
         return ""
     n = _numbers or None
     if n is None:

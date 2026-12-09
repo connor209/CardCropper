@@ -1586,22 +1586,29 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, **kw)
                 except Exception:                           # noqa: BLE001
                     pass
         if quick is not None and trust_picture and quick["decisive"]:
-            quick = with_prices(quick, kw.get("get"), wait=0.5)
-            best = quick["cards"][0]
-            pre = dict(quick, cards=[best], short=quick["short"][:1])
-            res = lookup(picture_reading(best), frame, game=game, pre=pre, picker=None,
-                         **{k: v for k, v in kw.items() if k != "picker"})
-            res.method = "picture only"
+            res = _picture_only(quick, frame, game, kw)
             res.findings.insert(0, _finding(
                 f"Matched by picture alone ({quick['hits'][0][2]:.2f}), without reading the "
                 "card: its language, printing and any grade were not checked.", "note"))
         else:
-            c = client_ or client()
+            reading = pick = conf = c = None
             t = time.monotonic()
-            if quick is not None:
-                reading, pick, conf = identify_and_pick(
-                    frame, [im for _, im, _, _ in quick["short"]], game=game, client_=c)
-                timings["read + pick"] = time.monotonic() - t
+            try:
+                c = client_ or client()
+                if quick is not None:
+                    reading, pick, conf = identify_and_pick(
+                        frame, [im for _, im, _, _ in quick["short"]], game=game, client_=c)
+                    timings["read + pick"] = time.monotonic() - t
+                else:
+                    reading = identify(frame, game=game, client_=c)
+                    timings["read"] = time.monotonic() - t
+            except Exception as exc:                        # noqa: BLE001
+                if quick is None:
+                    raise
+                # Claude could not be asked (no credit, no network): the
+                # picture's match is still worth showing, marked unread.
+                res = _unread(quick, frame, game, kw, exc)
+            if res is None and quick is not None:
                 quick = with_prices(quick, kw.get("get"))
                 card = quick["short"][pick][0] if pick is not None else None
                 if card is not None and reading.get("card_visible") and \
@@ -1609,19 +1616,59 @@ def run(frame, game="auto", client_=None, early=None, trust_picture=False, **kw)
                     res = lookup(reading, frame, game=game, pre=quick,
                                  picker=lambda img, images: (pick, conf, "one look"),
                                  **{k: v for k, v in kw.items() if k != "picker"})
-            else:
-                reading = identify(frame, game=game, client_=c)
-                timings["read"] = time.monotonic() - t
             if res is None:
                 kw.setdefault("picker", lambda img, images: pick_from_sheet(
                     img, images, reading.get("name_en") or reading.get("name", ""), c))
                 res = lookup(reading, frame, game=game, **kw)
     except Exception as exc:                                # noqa: BLE001
         res = Result(_dt.datetime.now().strftime("%H:%M:%S"), "error", frame=frame,
-                     error=str(exc) or exc.__class__.__name__)
+                     error=api_problem(exc))
     res.timings = dict(timings, **(res.timings or {}))
     res.seconds = time.monotonic() - started
     return res
+
+
+def _picture_only(quick, frame, game, kw):
+    """The picture's best match taken as the card, without reading it."""
+    quick = with_prices(quick, kw.get("get"), wait=0.5)
+    best = quick["cards"][0]
+    pre = dict(quick, cards=[best], short=quick["short"][:1])
+    res = lookup(picture_reading(best), frame, game=game, pre=pre, picker=None,
+                 **{k: v for k, v in kw.items() if k != "picker"})
+    res.method = "picture only"
+    return res
+
+
+def _unread(quick, frame, game, kw, exc):
+    """Claude could not be asked: the closest picture, marked to check, and why."""
+    res = _picture_only(quick, frame, game, kw)
+    res.status = "check"
+    res.method = "picture only (not read)"
+    twins = quick.get("twins", 0)
+    res.findings.insert(0, _finding(
+        f"Not read — {api_problem(exc)} This is the closest picture "
+        f"({quick['hits'][0][2]:.2f}), not checked"
+        + (f"; {twins} other printing{'s' if twins > 1 else ''} share{'' if twins > 1 else 's'} "
+           "its picture" if twins else "") + ".", "warn"))
+    return res
+
+
+def api_problem(exc):
+    """A short, plain account of why Claude could not be asked."""
+    text = str(exc) or exc.__class__.__name__
+    low = text.lower()
+    if "credit balance" in low:
+        return ("Your Anthropic credit balance has run out: top it up under Plans & Billing "
+                "at console.anthropic.com.")
+    if "authentication" in low or "invalid x-api-key" in low or "api key" in low and "401" in low:
+        return "The Anthropic API key was refused: check it with API key… on the Live lookup page."
+    if "overloaded" in low or "529" in low:
+        return "Claude is overloaded at the moment: it will be tried again on the next card."
+    if "rate limit" in low or "429" in low:
+        return "Too many requests a minute for this API key: slow down, or raise the limit."
+    if isinstance(exc, (ConnectionError, TimeoutError)) or "connection" in low:
+        return "Claude could not be reached (no connection)."
+    return text
 
 
 # ---------------------------------------------------------------- history
@@ -1777,6 +1824,52 @@ def snapshot_days(root=None):
                        if re.match(r"\d{4}-\d{2}-\d{2}$", d)), reverse=True)
     except OSError:
         return []
+
+
+#: What a day's export holds of each read: enough to see what went wrong.
+EXPORT_FILES = ("result.json", "frame.jpg", "card.jpg", "match.jpg", "sheet.jpg")
+
+
+def export_day(day, out_path, root=None, errors=True):
+    """
+    One day's reads in a zip to hand on (to Claude, say): every read's
+    pictures and result.json, plus reads.csv listing them all — the read,
+    the pick, its status, the Review mark and how long each step took.
+    `errors` False leaves out reads that failed outright (no credit, no
+    network), which have nothing to look at. Returns (reads, bytes).
+    """
+    import csv
+    import io
+    import zipfile
+    rows = load_snapshots(day, root)
+    if not errors:
+        rows = [d for d in rows if d.get("status") != "error"]
+    lines = io.StringIO()
+    cols = ("folder", "time", "status", "method", "found_by", "read_as", "picked", "card_id",
+            "score", "verdict", "seconds", "timings", "error")
+    w = csv.DictWriter(lines, fieldnames=cols)
+    w.writeheader()
+    tmp = out_path + ".part"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+        for d in rows:
+            name = os.path.basename(d["dir"])
+            r = d.get("reading") or {}
+            w.writerow({
+                "folder": name, "time": d.get("time", ""), "status": d.get("status", ""),
+                "method": d.get("method", ""), "found_by": d.get("found_by", ""),
+                "read_as": " ".join(str(r.get(k) or "") for k in ("name", "number", "set")).strip(),
+                "picked": " ".join(str(d.get(k) or "") for k in ("name", "number", "set")).strip(),
+                "card_id": d.get("card_id", ""), "score": d.get("score", ""),
+                "verdict": d.get("verdict", ""), "seconds": d.get("seconds", ""),
+                "timings": json.dumps(d.get("timings") or {}),
+                "error": (d.get("error") or "")[:200]})
+            for f in EXPORT_FILES:
+                path = os.path.join(d["dir"], f)
+                if os.path.exists(path):
+                    zf.write(path, f"{day}/{name}/{f}")
+        zf.writestr(f"{day}/reads.csv", lines.getvalue())
+    os.replace(tmp, out_path)
+    return len(rows), os.path.getsize(out_path)
 
 
 def load_snapshots(day, root=None):

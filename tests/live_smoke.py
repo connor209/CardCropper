@@ -566,6 +566,24 @@ def model_checks(work):
     check(not c.sent and res.card is not None and res.card.id == "set3-25"
           and res.method == "picture only", (len(c.sent), res.method, res.error))
 
+    # Claude cannot be asked (credit used up): the picture's match is still shown, to check.
+    class Broke:
+        class beta:
+            class messages:
+                @staticmethod
+                def create(**kw):
+                    raise RuntimeError("Error code: 400 - Your credit balance is too low to "
+                                       "access the Anthropic API.")
+    res = live.run(frame, client_=Broke(), detect=False, numbers=nums, model=fake,
+                   get=PrintingsGet(), load_image=load, price_for=fake_price)
+    check(res.card is not None and res.card.id == "set3-25" and res.status == "check"
+          and res.method == "picture only (not read)"
+          and "credit balance has run out" in str(res.findings[0]),
+          (res.status, res.method, res.error, res.findings[:1]))
+    plain = live.run(frame, client_=Broke(), detect=False, numbers=None, model=None,
+                     index=None, get=PrintingsGet(), load_image=load, price_for=fake_price)
+    check(plain.status == "error" and "Plans & Billing" in plain.error, plain.error)
+
     # The real model, when this OpenCV can run it.
     m = ci.embedder()
     if m is None:
@@ -948,6 +966,16 @@ def snapshot_checks(work):
         check(False, "a verdict that is not one is refused")
     except ValueError:
         pass
+    # The day exported in one zip, to send on.
+    import zipfile
+    out = os.path.join(root, "export.zip")
+    n, size = live.export_day(days[0], out, root)
+    with zipfile.ZipFile(out) as zf:
+        names = zf.namelist()
+        csv_text = zf.read(f"{days[0]}/reads.csv").decode()
+    check(n == 1 and size > 0 and any(x.endswith("/card.jpg") for x in names)
+          and "wrong" in csv_text and "Pikachu" in csv_text, (n, names, csv_text[:200]))
+    os.remove(out)
     return root
 
 

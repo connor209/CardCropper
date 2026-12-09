@@ -77,6 +77,10 @@ class ReviewWindow:
         b = ttk.Button(bar, text="Open folder", command=self.open_folder)
         b.pack(side="right")
         ui.tip(b, "The pictures and result.json of the selected lookup.")
+        b = ttk.Button(bar, text="Export day…", command=self.export)
+        b.pack(side="right", padx=(0, 6))
+        ui.tip(b, "Every read of this day in one zip — pictures, results, your marks and "
+                  "timings — to send on (upload it to Claude to have the misses looked at).")
         b = ttk.Button(bar, text="Reload", command=self.load)
         b.pack(side="right", padx=(0, 6))
 
@@ -303,6 +307,34 @@ class ReviewWindow:
         d = self.current()
         if d and d.get("ebay"):
             webbrowser.open(d["ebay"])
+
+    def export(self):
+        day = self.day_var.get()
+        if not day:
+            return
+        from tkinter import filedialog, messagebox
+        rows = live.load_snapshots(day, self.root)
+        failed = sum(d.get("status") == "error" for d in rows)
+        errors = True
+        if failed and failed < len(rows):
+            errors = not messagebox.askyesno(
+                "Export day", f"{failed} of {len(rows)} reads failed outright (an error, nothing "
+                "read). Leave those out?", parent=self.win)
+        start = os.path.join(os.path.expanduser("~"), "Downloads")
+        path = filedialog.asksaveasfilename(
+            parent=self.win, title="Export the day's reads",
+            initialdir=start if os.path.isdir(start) else os.path.expanduser("~"),
+            initialfile=f"cardcropper-live-{day}.zip", defaultextension=".zip",
+            filetypes=[("Zip", "*.zip")])
+        if not path:
+            return
+        try:
+            n, size = live.export_day(day, path, self.root, errors=errors)
+        except OSError as exc:
+            messagebox.showerror("Export day", f"Could not write the zip:\n{exc}", parent=self.win)
+            return
+        messagebox.showinfo("Export day", f"{n} reads exported ({size / 1e6:.1f} MB) to\n{path}",
+                            parent=self.win)
 
     def open_folder(self):
         d = self.current()
