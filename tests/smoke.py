@@ -1520,6 +1520,7 @@ def main():
         import cardcropper.live_tab              # noqa: F401
         import cardcropper.live_overlay          # noqa: F401
         import cardcropper.shell                 # noqa: F401
+        import cardcropper.labels_tab            # noqa: F401
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -1535,6 +1536,8 @@ def main():
     house_batch_smoke.main()
     from tests import claims_smoke
     claims_smoke.main()
+    from tests import labels_smoke
+    labels_smoke.main()
     from tests import live_smoke
     live_smoke.main()
     from tests import window_smoke

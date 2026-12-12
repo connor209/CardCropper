@@ -11,7 +11,7 @@ command line than from a window that has to stay open.
     cardcropper --cli apply <export.csv> --review R      write grades to a copy
 
 and the batch workflow after cropping (see cli_ops): batch, reference,
-variants, price, report, changes, golden, audit, price-golden.
+variants, price, report, changes, golden, audit, price-golden, labels.
 """
 
 import argparse

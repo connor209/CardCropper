@@ -1,0 +1,147 @@
+"""
+Stream labels (labels.py): a label per graded card, laid out as the labels
+made by hand, written as a PDF with nothing installed.
+
+What it pins, each a way a stream could go out with the wrong label:
+
+* the condition is the LISTING grade (vintage NM reads LP), never a HOLD;
+* cards not graded are left out unless asked for, and then carry
+  CardUploader's own condition;
+* labels come in SKU order (KA2 before KA10), one per card;
+* a correction kept in labels-<job>.json survives making the labels again;
+* long text shrinks, then is cut with an ellipsis — never off the label;
+* the PDF is one page per label, at 51 x 25 mm, and readable.
+"""
+
+import os
+import re
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from cardcropper import grading, labels  # noqa: E402
+
+
+def check(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+
+
+def job():
+    return {"jobId": "j1", "jobName": "KA", "settings": {"tcg": "pokemon japanese"},
+            "results": {"cards": [
+                {"sku": "KA10", "cardName": "Acerola's Premonition", "setName": "VMAX Climax",
+                 "setCode": "s8b", "cardnumber": "269/184", "rarity": "SR", "variant": "Holofoil",
+                 "condition": "NM", "year": 2022, "language": "Korean"},
+                {"sku": "KA2", "cardName": "Mew", "setName": "25th Anniversary Collection",
+                 "setCode": "s8aF", "cardnumber": "002/028", "variant": "Holo",
+                 "condition": "NM", "year": 2021},
+                {"sku": "KA3", "cardName": "Charizard", "setName": "Base Set",
+                 "cardnumber": "4/102", "variant": "Normal", "condition": "NM", "year": 1999},
+                {"sku": "KA4", "cardName": "Pikachu", "setName": "Jungle", "cardnumber": "60/64",
+                 "variant": "Normal", "condition": "LP", "year": 1999},
+                {"sku": "KA5", "title": "Gardevoir 124/122 Primordial Martial Arts B",
+                 "setName": "Primordial Martial Arts B (CS3bC)", "setCode": "CS3bC",
+                 "cardnumber": "124/122", "rarity": "CHR", "condition": "NM", "year": 2023},
+            ]}}
+
+
+def grade(path, sku, g):
+    """A grade as Grade by eye writes it (eye_grade.save_grade needs a display)."""
+    grading.record(path, sku, grading.Assessment(grade=g), g, [], pass_no=1, source="eye")
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="cc-labels-")
+    try:
+        path = os.path.join(tmp, "job-KA.json")
+        import json
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(job(), fh)
+        grades = os.path.join(tmp, "grades-KA.csv")
+        grade(grades, "KA10", "NM")
+        grade(grades, "KA2", "LP")
+        grade(grades, "KA3", "NM")           # vintage: lists as LP
+        grade(grades, "KA5", "HOLD")
+        audits = os.path.join(tmp, "audits.csv")             # none: no cap
+
+        items = labels.job_labels(path, audits_path=audits)
+        check([lab["sku"] for lab, _ in items] == ["KA2", "KA3", "KA4", "KA5", "KA10"],
+              f"SKU order: {[lab['sku'] for lab, _ in items]}")
+        by = {lab["sku"]: (lab, st) for lab, st in items}
+        check(by["KA2"][0]["condition"] == "LP" and by["KA2"][1] == "graded", by["KA2"])
+        check(by["KA3"][0]["condition"] == "LP", f"vintage NM lists LP: {by['KA3']}")
+        check(by["KA10"][0]["condition"] == "NM", by["KA10"])
+        check(by["KA5"][1] == "HOLD", f"HOLD: {by['KA5']}")
+        check(by["KA4"][1] == "not graded" and by["KA4"][0]["condition"] == "LP",
+              f"ungraded keeps CardUploader's: {by['KA4']}")
+
+        mew = by["KA2"][0]
+        check(labels.lines(mew) == ("Mew", "25th Anniversary Collection (s8aF)",
+                                    "002/028 · Holo", "Japanese · 2021"),
+              f"Mew lines: {labels.lines(mew)}")
+        check(labels.lines(by["KA10"][0])[3] == "Korean · 2022", "card's own language")
+        check(labels.lines(by["KA10"][0])[2] == "269/184 · SR", "rarity before variant")
+        check(labels.lines(by["KA3"][0])[2] == "4/102", "a Normal print says nothing")
+        check(by["KA5"][0]["set"] == "Primordial Martial Arts B (CS3bC)", "code not doubled")
+        check(by["KA5"][0]["name"] == "Gardevoir", f"name off the title: {by['KA5'][0]}")
+
+        # A correction is kept per job and survives a fresh read.
+        ov = labels.overrides_path(path, job())
+        labels.save_overrides(ov, {"KA2": {"language": "Chinese", "bogus": "x"}})
+        again = {lab["sku"]: lab for lab, _ in labels.job_labels(path, audits_path=audits)}
+        check(again["KA2"]["language"] == "Chinese" and "bogus" not in again["KA2"], again["KA2"])
+
+        # The hand-made layout, to the hundredth of a point.
+        lay = labels.layout(mew)
+        check(abs(lay["page"][0] - 144.567) < 0.01 and abs(lay["page"][1] - 70.866) < 0.01,
+              f"page {lay['page']}")
+        nm = [t for t in lay["text"] if t[5]][0]
+        check(abs(nm[0] - 109.90) < 0.05 and nm[4] == "LP", f"badge text {nm}")
+        name = lay["text"][0]
+        check(name[2:5] == ("Helvetica-Bold", 13.0, "Mew"), name)
+
+        # Long text shrinks, then is cut — never wider than the label.
+        long = dict(mew, name="Pokémon Center Lady Very Long Name Supporter Full Art",
+                    set="Sword & Shield Brilliant Stars Trainer Gallery and Much More Besides")
+        lay = labels.layout(long)
+        for x, _y, font, fs, t, white in lay["text"]:
+            if not white:
+                check(x + labels.width(t, font, fs) <= lay["page"][0] - labels.MARGIN + 0.01,
+                      f"off the label: {t!r} at {fs}")
+        check(lay["text"][0][4].endswith("…") and lay["text"][0][3] == 9.0,
+              f"name cut at the floor: {lay['text'][0]}")
+        check(labels.unprintable("ミュウ") and not labels.unprintable("Pokémon"),
+              "unprintable")
+
+        # The PDF: a page per label, each 51 x 25 mm, text where it should be.
+        todo = [lab for lab, st in labels.job_labels(path, audits_path=audits)
+                if st == "graded"]
+        out = labels.write_pdf(labels.pdf_path(path, job()), todo)
+        check(out.endswith("labels-KA-51x25mm.pdf"), out)
+        with open(out, "rb") as fh:
+            data = fh.read()
+        check(data.startswith(b"%PDF-1.4") and data.rstrip().endswith(b"%%EOF"), "pdf frame")
+        check(len(re.findall(rb"/Type /Page\b", data)) == 3, "one page per graded card")
+        check(b"(Acerola's Premonition)" in data and b"(25th Anniversary Collection \\(s8aF\\))"
+              in data, "text escaped")
+        check(data.count(b"/MediaBox [0 0 144.5669 70.8661]") == 3, "51 x 25 mm pages")
+        xref = int(data.rsplit(b"startxref", 1)[1].split()[0])
+        check(data[xref:xref + 4] == b"xref", "startxref points at the xref table")
+        for m in re.finditer(rb"\n(\d{10}) 00000 n ", data):
+            off = int(m.group(1))
+            check(re.match(rb"\d+ 0 obj", data[off:off + 12]), f"xref offset {off}")
+        try:
+            labels.pdf_bytes([])
+            check(False, "an empty run should refuse")
+        except ValueError:
+            pass
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("labels smoke: ok")
+
+
+if __name__ == "__main__":
+    main()

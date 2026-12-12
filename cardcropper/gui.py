@@ -915,7 +915,7 @@ def main():
     def open_jobs():
         def fetched(path):
             folders.remember("variants", path)
-            for key in ("carduploader", "pricebatch"):
+            for key in ("carduploader", "pricebatch", "labels"):
                 page = sh_.objects.get(key)
                 if page is not None:
                     page.refresh_jobs()
@@ -935,6 +935,10 @@ def main():
     # Price batches: a CardUploader job priced by Comp Finder's house rules.
     from .price_batch_tab import PriceBatchTab
     sh_.add_page("pricebatch", lambda m: PriceBatchTab(m, actions={"jobs": open_jobs}))
+
+    # Stream labels: a label per card from a job and its grades.
+    from .labels_tab import LabelsTab
+    sh_.add_page("labels", lambda m: LabelsTab(m, actions={"jobs": open_jobs}))
 
     def to_pricebatch(b):
         sh_.show("pricebatch")

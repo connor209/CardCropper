@@ -175,7 +175,7 @@ straight to a card's sold prices or catalogue entry.
 |---|---|
 | **1 · Scan** | **Scan folders** (the day's empty folders), **Split into stacks** (one long scanning run filed into stack folders), **Crop cards** |
 | **2 · Grade** | **Condition a CSV** (rank an export by wear, and grade it beside the ranking), **Grade** (card by card, panel by panel), **Grade library** (every hand grade, and the golden sets) |
-| **3 · List & price** | **Variants**, **Card lookup** (catalogue, printings, scan matching), **Market** (eBay sold listings), **Batch & price** |
+| **3 · List & price** | **Variants**, **Card lookup** (catalogue, printings, scan matching), **Market** (eBay sold listings), **Batch & price**, **Stream labels** (a label per card for a live stream) |
 
 **Today** (on Home) lists what is waiting, each line a button to the page it
 is done on: batches by their next step, Terapeak checks, NM cards priced £15+
@@ -862,6 +862,43 @@ does the same.)
 
 Needs the Comp Finder sign-in (Tools → Comp Finder sign-in…) and a Comp Finder
 deploy that has `/api/price-rules` and `/api/price-feedback`.
+
+### 6. Stream labels (the Stream labels page, `--cli labels`)
+
+A small sticky label per card for a live stream — name, set (code), number ·
+print, language · year, and the condition in a black badge — one 51 × 25 mm
+page per card, laid out exactly as the labels made from the CSV by hand were.
+It replaces exporting the CSV and laying the labels out in a separate session:
+the labels come straight from the CardUploader job and the grades already made
+on it.
+
+1. **Grade the job** the usual way (Grade by eye on the CardUploader or Price
+   batches page). The condition on a label is the one the card **lists** at,
+   read as the change file reads it: vintage NM reads LP, and an audit cap
+   applies. HOLD cards get no label; cards not graded are left out unless
+   **Include cards not graded** is ticked (then they carry CardUploader's own
+   condition, marked in the list).
+2. **Pick the job** on Stream labels. Each card shows as its label will print,
+   with a preview of the selected one.
+3. **Fix what the job data lacks** — a set code, a Chinese card in a Japanese
+   job — by double-clicking the card. Select several to set one field on all
+   of them. Corrections are kept in `labels-<job>.json` beside the job, so
+   making the labels again keeps them; **Undo my edits** forgets them.
+4. **Make labels** writes `labels-<job>-51x25mm.pdf` beside the job and opens
+   it. With several cards selected, only those. Print at actual size, not "fit
+   to page". Another label size (the boxes beside **Label size**) scales the
+   same layout.
+
+Long text is made smaller, down to a floor, then shortened with "…", so it
+never runs off the label. The PDF is written by the app itself in the two
+Helvetica faces every PDF reader has, so nothing is installed; a character
+those fonts cannot print (a Japanese name, say) comes out as its nearest plain
+letter or "?", and the list marks that label "can't print all".
+
+```
+CardCropper.exe --cli labels "D:\Batches\KA\job-KA.json"
+CardCropper.exe --cli labels job-KA.json --all --size 51x25 --out stream.pdf
+```
 
 ### Two computers: who has which job
 

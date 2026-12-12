@@ -20,7 +20,7 @@ GROUPS = (
     ("1 · Scan", ("folders", "split", "crop")),
     ("2 · Grade", ("condition", "grade", "library")),
     ("3 · List & price", ("carduploader", "pricebatch", "variants", "lookup", "live", "prices",
-                          "terapeak", "batch")),
+                          "terapeak", "batch", "labels")),
 )
 
 PAGES = {
@@ -235,6 +235,25 @@ its variant was checked.
 
 Price to move lists the cards whose house price differs; double-click a card for its sold
 prices on Market. Read-only: changes still go through the change file and the extension."""),
+
+    "labels": dict(
+        label="Stream labels", icon="▭",
+        title="Stream labels",
+        lead="A 51 × 25 mm label per card for a live stream, from a CardUploader job and your grades.",
+        guide="""\
+1. Pick a job — any CardUploader job saved under the Batches folder (CardUploader jobs…
+   fetches more). Grade it first, the usual way (Grade by eye on the CardUploader or Price
+   batches page): the grade on each label is the one it LISTS at — vintage NM reads LP.
+2. Check the list: each card's label as it will print — name, set (code), number · print,
+   language · year, condition. Cards held (HOLD) get no label; cards not graded are left
+   out unless Include cards not graded is ticked.
+3. Fix what the job data has wrong or lacks — a set code, the language of a Chinese card —
+   by double-clicking the card (select several to set one field on all of them). Edits are
+   kept for the job in labels-<job>.json, so making the labels again keeps them.
+4. Make labels: one PDF, one page per card at the label size, beside the job, opened to
+   print. Select several cards first to print just those.
+
+Print at 100% / actual size on the label printer, not "fit to page"."""),
 
     "pricebatch": dict(
         label="Price batches", icon="£",

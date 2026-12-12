@@ -53,6 +53,13 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Selected ▾ edits only the selected rows on screen.
 - [ ] Write change file: only Ready / Checked prices go; held cards are named. Apply with the extension.
 
+## 3c. Stream labels
+- [ ] Pick a graded job: every graded card is listed; HOLD cards say so; the preview looks like the labels you print now.
+- [ ] Vintage NM shows LP; Include cards not graded adds the rest, marked.
+- [ ] Double-click a card, fix the language or set code; Make labels again — the fix is still there.
+- [ ] Select a few cards → Make N labels (selected) prints only those.
+- [ ] The PDF prints at actual size on the label printer, one label per page, nothing cut off.
+
 ## 4. Condition a CSV
 - [ ] Prepare a real export; ranking looks sensible (worst first).
 - [ ] Grade in the side panel with keys 1-6 and Enter; the review sheet updates.

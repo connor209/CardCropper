@@ -26,7 +26,7 @@ from . import (audits, batches, carduploader_api, checks, conditioning, grading,
                imaging, pricing, report, variants, wear)
 
 COMMANDS = ("batch", "reference", "variants", "price", "report", "changes", "golden",
-            "audit", "price-golden")
+            "audit", "price-golden", "labels")
 
 
 def settings_dir():
@@ -46,7 +46,7 @@ def main(cmd, argv):
     return {"batch": batch_cmd, "reference": reference_cmd, "variants": variants_cmd,
             "price": price_cmd, "report": report_cmd, "changes": changes_cmd,
             "golden": golden_cmd, "audit": audit_cmd,
-            "price-golden": price_golden_cmd}[cmd](argv)
+            "price-golden": price_golden_cmd, "labels": labels_cmd}[cmd](argv)
 
 
 def _read_csv(path):
@@ -356,6 +356,47 @@ def changes_cmd(argv):
     listed = sum(1 for c in changes if c["listed"])
     print(f"{len(changes)} change(s) -> {out}" + (f" ({listed} on LISTED cards — these "
                                                    "push to eBay)" if listed else ""))
+    return 0
+
+
+# ---------------------------------------------------------------- labels
+
+
+def labels_cmd(argv):
+    from . import labels
+    ap = argparse.ArgumentParser(prog="cardcropper --cli labels",
+                                 description="Stream labels: a PDF, one label per graded card.")
+    ap.add_argument("job", help="saved GET /jobs/{id}/data JSON")
+    ap.add_argument("--grades", help="default: grades-<job>.csv beside the job")
+    ap.add_argument("--out", help="default: labels-<job>-<size>.pdf beside the job")
+    ap.add_argument("--size", default="51x25", help="label width x height in mm (51x25)")
+    ap.add_argument("--all", action="store_true",
+                    help="also label cards not graded, at CardUploader's condition")
+    a = ap.parse_args(argv)
+    try:
+        w, h = (float(v) for v in a.size.lower().split("x"))
+    except ValueError:
+        ap.error("--size is WIDTHxHEIGHT in mm, e.g. 51x25")
+    job = variants.load_job(a.job)
+    items = labels.job_labels(a.job, job, grades_path=a.grades, audits_path=paths()["audits"])
+    todo = [lab for lab, st in items
+            if (st == "graded" or (a.all and st == "not graded")) and lab.get("condition")]
+    held = [lab["sku"] for lab, st in items if st == "HOLD"]
+    left = [lab["sku"] for lab, st in items if st == "not graded" and not a.all]
+    if not todo:
+        print("no labels: no card is graded (grade the job, or pass --all)")
+        return 1
+    out = a.out or labels.pdf_path(a.job, job, (w, h))
+    labels.write_pdf(out, todo, (w, h))
+    print(f"{len(todo)} label(s) -> {out}")
+    if held:
+        print(f"  held, no label: {', '.join(held)}")
+    if left:
+        print(f"  not graded, left out ({len(left)}): {', '.join(left[:20])}"
+              + (" …" if len(left) > 20 else ""))
+    bad = [lab["sku"] for lab in todo if any(labels.unprintable(t) for t in labels.lines(lab))]
+    if bad:
+        print(f"  characters the label font cannot print, replaced: {', '.join(bad)}")
     return 0
 
 

@@ -1,0 +1,429 @@
+"""
+The "Stream labels" page: a sticky label per card for a live stream, made
+from a CardUploader job and the grades already made on it — see labels.py.
+
+Pick a job, check the list (each card's label as it will print, its grade
+beside it), fix anything the job data has wrong or lacks by double-clicking a
+card, and Make labels: one PDF, one 51 x 25 mm page per card, written beside
+the job and opened for printing.
+"""
+
+import os
+import queue
+import sys
+import threading
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
+
+from . import cu_jobs, folders, labels, ui
+
+#: Preview scale, screen pixels per point.
+PREVIEW = 2.4
+
+
+class LabelsTab(ttk.Frame):
+    def __init__(self, master, actions=None):
+        """`actions`: jobs() — opens the CardUploader jobs window."""
+        super().__init__(master, padding=10)
+        self.grid(sticky="nsew")
+        master.columnconfigure(0, weight=1)
+        master.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(2, weight=1)
+        self.actions = actions or {}
+        self.events = queue.Queue()
+        self.worker = None
+        self.jobs = []
+        self.job = None
+        self.job_path = ""
+        self.items = []                 # [(label, status)]
+        self.rows = {}                  # iid -> label
+
+        bar = ttk.Frame(self)
+        bar.grid(row=0, column=0, sticky="ew")
+        bar.columnconfigure(1, weight=1)
+        ttk.Label(bar, text="Job").grid(row=0, column=0, padx=(0, 6))
+        self.job_var = tk.StringVar()
+        self.job_box = ttk.Combobox(bar, textvariable=self.job_var, state="readonly")
+        self.job_box.grid(row=0, column=1, sticky="ew")
+        self.job_box.bind("<<ComboboxSelected>>", lambda _e: self._picked_job())
+        ui.tip(self.job_box, "Every CardUploader job saved under the Batches folder, newest "
+                             "first. Its grades (grades-<job>.csv) set each label's condition.")
+        b = ttk.Button(bar, text="CardUploader jobs…", command=self._fetch)
+        b.grid(row=0, column=2, padx=(6, 0))
+        ui.tip(b, "Fetch a job from CardUploader, or collect what the extension saved.")
+        b = ttk.Button(bar, text="Open file…", style="Ghost.TButton", command=self.open_file)
+        b.grid(row=0, column=3, padx=(6, 0))
+        ui.tip(b, "Open a saved job-<batch>.json from anywhere.")
+        b = ttk.Button(bar, text="Refresh", style="Ghost.TButton", command=self.refresh_jobs)
+        b.grid(row=0, column=4, padx=(6, 0))
+        ui.tip(b, "Look for saved jobs again, and read the job's grades again.")
+        self.make_btn = ttk.Button(bar, text="Make labels", style="Accent.TButton",
+                                   command=self.make)
+        self.make_btn.grid(row=0, column=5, padx=(6, 0))
+        ui.tip(self.make_btn, "Write the labels as one PDF, a page per card at the label "
+                              "size, beside the job — and open it to print. With several "
+                              "cards selected, only those; otherwise every card listed.")
+
+        opts = ttk.Frame(self)
+        opts.grid(row=1, column=0, sticky="ew", pady=(8, 4))
+        self.ungraded = tk.BooleanVar(value=False)
+        c = ttk.Checkbutton(opts, text="Include cards not graded", variable=self.ungraded,
+                            command=self._fill)
+        c.pack(side="left")
+        ui.tip(c, "Also label cards with no grade yet, at the condition CardUploader has "
+                  "for them. HOLD cards never get a label.")
+        size = folders.load_settings().get("labels_size") or list(labels.DEFAULT_SIZE)
+        self.w_var = tk.StringVar(value=f"{float(size[0]):g}")
+        self.h_var = tk.StringVar(value=f"{float(size[1]):g}")
+        ttk.Label(opts, text="mm").pack(side="right")
+        e = ttk.Entry(opts, textvariable=self.h_var, width=5)
+        e.pack(side="right")
+        ttk.Label(opts, text=" × ").pack(side="right")
+        e2 = ttk.Entry(opts, textvariable=self.w_var, width=5)
+        e2.pack(side="right")
+        ttk.Label(opts, text="Label size ").pack(side="right")
+        for w in (e, e2):
+            ui.tip(w, "The label's width × height in mm. 51 × 25 is the label printer's roll; "
+                      "another size scales the same layout.")
+            w.bind("<FocusOut>", lambda _e: self._preview())
+            w.bind("<Return>", lambda _e: self._preview())
+
+        pane = ttk.PanedWindow(self, orient="horizontal")
+        pane.grid(row=2, column=0, sticky="nsew")
+        left = ttk.Frame(pane)
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(0, weight=1)
+        wrap, self.tv = ui.tree(left, (
+            ("sku", "SKU", 60), ("name", "Name", 170, {"stretch": True}),
+            ("set", "Set", 190), ("number", "Number · print", 120),
+            ("language", "Language · year", 120), ("condition", "Cond.", 50,
+                                                    {"anchor": "center"}),
+            ("status", "", 90)), height=18, selectmode="extended")
+        wrap.grid(row=0, column=0, sticky="nsew")
+        self.tv.tag_configure("ungraded", foreground=ui.C.get("muted", "#777"))
+        self.tv.tag_configure("problem", foreground=ui.C.get("bad", "#b00020"))
+        self.tv.bind("<<TreeviewSelect>>", lambda _e: (self._preview(), self._label_button()))
+        self.tv.bind("<Double-1>", lambda _e: self.edit())
+        self.tv.bind("<Return>", lambda _e: self.edit())
+        ui.tip(self.tv, "Each card's label as it will print. Double-click (or Enter) to "
+                        "correct it — with several selected, a field you change is set on "
+                        "all of them.")
+        pane.add(left, weight=3)
+
+        right = ttk.Frame(pane, padding=(14, 0, 0, 0))
+        ttk.Label(right, style="Heading.TLabel", text="Preview").pack(anchor="w")
+        self.canvas = tk.Canvas(right, width=int(labels._BASE_W * PREVIEW) + 8,  # noqa: SLF001
+                                height=int(labels._BASE_H * PREVIEW) + 8,        # noqa: SLF001
+                                background="#e6e8ec", highlightthickness=0)
+        self.canvas.pack(anchor="w", pady=(6, 6))
+        b = ttk.Button(right, text="Edit label…", command=self.edit)
+        b.pack(anchor="w")
+        ui.tip(b, "Correct the selected labels: name, set, number, print, language, year, "
+                  "condition. Kept for this job in labels-<job>.json.")
+        b = ttk.Button(right, text="Undo my edits", style="Ghost.TButton", command=self.reset)
+        b.pack(anchor="w", pady=(6, 0))
+        ui.tip(b, "Forget the corrections made to the selected labels, back to the job data.")
+        self.note = ttk.Label(right, style="Muted.TLabel", wraplength=340, justify="left")
+        self.note.pack(anchor="w", pady=(12, 0))
+        pane.add(right, weight=2)
+
+        self.head = ttk.Label(self, style="Muted.TLabel")
+        self.head.grid(row=3, column=0, sticky="w", pady=(6, 0))
+
+        self.after(150, self._poll)
+        self.refresh_jobs()
+
+    # ------------------------------------------------------------ jobs
+
+    def refresh_jobs(self):
+        def run():
+            try:
+                self.events.put(("jobs", cu_jobs.local_jobs()))
+            except Exception as exc:                          # noqa: BLE001
+                self.events.put(("err", exc))
+        threading.Thread(target=run, daemon=True).start()
+        if self.job_path:
+            self.load(self.job_path)
+
+    def _fetch(self):
+        if self.actions.get("jobs"):
+            self.actions["jobs"]()
+
+    def open_file(self):
+        path = filedialog.askopenfilename(parent=self, title="Open a CardUploader job",
+                                          filetypes=[("Job data", "*.json"), ("All", "*.*")])
+        if path:
+            self.load(path)
+
+    def _picked_job(self):
+        i = self.job_box.current()
+        if 0 <= i < len(self.jobs):
+            self.load(self.jobs[i][1])
+
+    def load(self, path):
+        folders.remember("variants", path)
+        self.job_path = path
+
+        def run():
+            try:
+                from . import variants
+                job = variants.load_job(path)
+                self.events.put(("job", (path, job, labels.job_labels(path, job))))
+            except Exception as exc:                          # noqa: BLE001
+                self.events.put(("err", exc))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _poll(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "jobs":
+                    self.jobs = payload
+                    self.job_box.configure(values=[
+                        f"{n}   ·   {os.path.basename(os.path.dirname(p))}"
+                        for n, p, _ in payload])
+                    here = [i for i, (_, p, _) in enumerate(payload) if self.job_path and
+                            os.path.normcase(p) == os.path.normcase(os.path.abspath(self.job_path))]
+                    if here:
+                        self.job_box.current(here[0])
+                    elif payload and not self.job_path:
+                        self.job_box.current(0)
+                        self.load(payload[0][1])
+                    elif not payload and not self.job_path:
+                        self.head.configure(text="No saved jobs under the Batches folder yet — "
+                                                 "CardUploader jobs… to fetch one.")
+                elif kind == "job":
+                    path, job, items = payload
+                    if path == self.job_path:
+                        self.job, self.items = job, items
+                        self._fill()
+                elif kind == "err":
+                    self.head.configure(text=f"Could not read that job: {payload}")
+        except queue.Empty:
+            pass
+        self.after(150, self._poll)
+
+    # ------------------------------------------------------------ list
+
+    def _shown(self):
+        return [(lab, st) for lab, st in self.items
+                if st == "graded" or (st == "not graded" and self.ungraded.get())]
+
+    def _fill(self):
+        keep = set(self.tv.selection())
+        self.tv.delete(*self.tv.get_children())
+        self.rows = {}
+        for lab, st in self.items:
+            if st == "not graded" and not self.ungraded.get():
+                continue
+            name, set_, num, lang = labels.lines(lab)
+            problem = st == "HOLD" or not lab.get("condition") or any(
+                labels.unprintable(t) for t in (name, set_, num, lang))
+            status = ("HOLD — no label" if st == "HOLD" else
+                      "no condition" if not lab.get("condition") else
+                      "can't print all" if problem else
+                      "not graded" if st == "not graded" else "")
+            iid = f"s{lab['sku']}"
+            if iid in self.rows:
+                iid = f"{iid}-{len(self.rows)}"
+            self.tv.insert("", "end", iid=iid, values=(
+                lab["sku"], name, set_, num, lang, lab.get("condition", ""), status),
+                tags=("problem",) if problem else ("ungraded",) if st != "graded" else ())
+            self.rows[iid] = (lab, st)
+        ui.restripe(self.tv)
+        keep = [i for i in keep if i in self.rows]
+        if keep:
+            self.tv.selection_set(keep)
+        elif self.rows:
+            first = next(iter(self.rows))
+            self.tv.selection_set(first)
+            self.tv.see(first)
+        graded = sum(1 for _, st in self.items if st == "graded")
+        held = sum(1 for _, st in self.items if st == "HOLD")
+        name = (self.job or {}).get("jobName", "")
+        self.head.configure(text=f"{name}: {len(self.items)} cards — {graded} graded, "
+                                 f"{len(self.items) - graded - held} not graded, {held} held. "
+                                 f"{len(self._printable(self._targets()))} labels to print.")
+        self._label_button()
+        self._preview()
+
+    def _selected(self):
+        return [self.rows[i] for i in self.tv.selection() if i in self.rows]
+
+    def _targets(self):
+        sel = self._selected()
+        return sel if len(sel) > 1 else [self.rows[i] for i in self.tv.get_children()]
+
+    @staticmethod
+    def _printable(items):
+        return [lab for lab, st in items if st != "HOLD" and lab.get("condition")]
+
+    def _label_button(self):
+        sel = self._selected()
+        n = len(self._printable(self._targets()))
+        self.make_btn.configure(text=f"Make {n} label{'s' if n != 1 else ''}"
+                                     + (" (selected)" if len(sel) > 1 else ""))
+
+    # ------------------------------------------------------------ preview
+
+    def size(self):
+        try:
+            w, h = float(self.w_var.get()), float(self.h_var.get())
+            if 10 <= w <= 200 and 10 <= h <= 200:
+                return (w, h)
+        except ValueError:
+            pass
+        return labels.DEFAULT_SIZE
+
+    def _preview(self):
+        cv = self.canvas
+        cv.delete("all")
+        self._fonts = []
+        sel = self._selected()
+        if not sel:
+            self.note.configure(text="")
+            return
+        lab, st = sel[0]
+        lay = labels.layout(lab, self.size())
+        w, h = lay["page"]
+        k = min(PREVIEW, (int(cv["width"]) - 8) / w, (int(cv["height"]) - 8) / h)
+        ox, oy = 4, 4
+
+        def xy(x, y):
+            return ox + x * k, oy + (h - y) * k
+        cv.create_rectangle(*xy(0, h), *xy(w, 0), fill="white", outline="#b8bcc4")
+        if lay["badge"]:
+            x0, y0, x1, y1, _ = lay["badge"]
+            cv.create_rectangle(*xy(x0, y1), *xy(x1, y0), fill="black", outline="black")
+        for x, y, font, fs, t, white in lay["text"]:
+            f = tkfont.Font(family="Helvetica", size=-max(1, int(round(fs * k))),
+                            weight="bold" if font.endswith("Bold") else "normal")
+            px, py = xy(x, y)
+            # anchor "sw" sits on the descender; the PDF sets text on its baseline.
+            cv.create_text(px, py + f.metrics("descent"), text=t, anchor="sw", font=f,
+                           fill="white" if white else "black")
+            self._fonts.append(f)
+        notes = []
+        if st == "HOLD":
+            notes.append("Held — this card gets no label.")
+        elif st == "not graded":
+            notes.append("Not graded: the condition is CardUploader's, not yours.")
+        if not lab.get("condition") and st != "HOLD":
+            notes.append("No condition, so no label — grade it, or Edit label….")
+        if any(labels.unprintable(t) for t in labels.lines(lab)):
+            notes.append("Some characters cannot be printed in the label font and come "
+                         "out as plain letters or '?'. Edit label… to write it in English.")
+        if len(sel) > 1:
+            notes.append(f"{len(sel)} selected — Make labels prints only those.")
+        self.note.configure(text="\n\n".join(notes))
+
+    # ------------------------------------------------------------ edits
+
+    def _overrides(self):
+        return labels.overrides_path(self.job_path, self.job or {})
+
+    def edit(self):
+        sel = self._selected()
+        if not sel or not self.job:
+            return
+        first = sel[0][0]
+        dlg = tk.Toplevel(self)
+        dlg.title("Edit label" if len(sel) == 1 else f"Edit {len(sel)} labels")
+        dlg.transient(self.winfo_toplevel())
+        body = ttk.Frame(dlg, padding=14)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+        names = {"name": "Name", "set": "Set (code)", "number": "Number", "finish": "Print",
+                 "language": "Language", "year": "Year", "condition": "Condition"}
+        vars_ = {}
+        for r, f in enumerate(labels.EDITABLE):
+            ttk.Label(body, text=names[f]).grid(row=r, column=0, sticky="w", pady=2)
+            v = tk.StringVar(value=first.get(f, "") if len(sel) == 1 or all(
+                lab.get(f, "") == first.get(f, "") for lab, _ in sel) else "")
+            e = ttk.Entry(body, textvariable=v, width=44)
+            e.grid(row=r, column=1, sticky="ew", pady=2, padx=(8, 0))
+            vars_[f] = (v, v.get())
+            if r == 0:
+                e.focus_set()
+        if len(sel) > 1:
+            ttk.Label(body, style="Muted.TLabel", wraplength=380, justify="left",
+                      text="Only the fields you change are set on every selected label.")\
+                .grid(row=len(labels.EDITABLE), column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        def save(_e=None):
+            path = self._overrides()
+            ov = labels.read_overrides(path)
+            for lab, _ in sel:
+                mine = ov.setdefault(lab["sku"], {})
+                for f, (v, was) in vars_.items():
+                    val = v.get().strip()
+                    if f == "condition":
+                        val = val.upper()
+                    if val != was.strip() or (len(sel) == 1 and val != lab.get(f, "")):
+                        mine[f] = val
+                        lab[f] = val
+                if not mine:
+                    ov.pop(lab["sku"], None)
+            try:
+                labels.save_overrides(path, ov)
+            except OSError as exc:
+                messagebox.showerror("Edit label", f"Could not save the edits: {exc}", parent=dlg)
+                return
+            dlg.destroy()
+            self._fill()
+        btns = ttk.Frame(body)
+        btns.grid(row=len(labels.EDITABLE) + 1, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        ttk.Button(btns, text="Cancel", style="Ghost.TButton",
+                   command=dlg.destroy).pack(side="right")
+        ttk.Button(btns, text="Save", style="Accent.TButton", command=save).pack(
+            side="right", padx=(0, 6))
+        dlg.bind("<Return>", save)
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
+
+    def reset(self):
+        sel = self._selected()
+        if not sel or not self.job:
+            return
+        path = self._overrides()
+        ov = labels.read_overrides(path)
+        for lab, _ in sel:
+            ov.pop(lab["sku"], None)
+        labels.save_overrides(path, ov)
+        self.load(self.job_path)
+
+    # ------------------------------------------------------------ print
+
+    def make(self):
+        if not self.job:
+            return
+        todo = self._printable(self._targets())
+        if not todo:
+            messagebox.showinfo("Stream labels", "No labels to make: no card here has a "
+                                "condition. Grade the job first, or tick Include cards not "
+                                "graded.", parent=self)
+            return
+        size = self.size()
+        folders.save_settings(labels_size=list(size))
+        path = labels.pdf_path(self.job_path, self.job, size)
+        try:
+            labels.write_pdf(path, todo, size)
+        except OSError as exc:
+            messagebox.showerror("Stream labels", f"Could not write {path}: {exc}\n\nIs it "
+                                 "open in a PDF viewer? Close it and try again.", parent=self)
+            return
+        self.head.configure(text=f"{len(todo)} labels → {path}")
+        _open(path)
+
+
+def _open(path):
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(path)                              # noqa: S606
+        else:
+            from .gui import _reveal
+            _reveal(path)
+    except Exception:                                       # noqa: BLE001
+        pass
