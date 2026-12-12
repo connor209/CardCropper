@@ -82,6 +82,12 @@ class BatchesTab(ttk.Frame):
                                      command=self.open_folder, state="disabled")
         self.folder_btn.pack(side="left", padx=(6, 0))
         ui.tip(self.folder_btn, "Open the batch's folder.")
+        self.labels_btn = ttk.Button(act, text="Stream labels", command=self.go_labels,
+                                     state="disabled")
+        self.labels_btn.pack(side="left", padx=(6, 0))
+        ui.tip(self.labels_btn, "Open the batch on the Stream labels page: a label per graded "
+                                "card, with quantities, as a PDF to print. Needs the batch's "
+                                "CardUploader job data saved beside it (CardUploader jobs…).")
         jobs = ttk.Button(act, text="CardUploader jobs…", style="Ghost.TButton",
                           command=lambda: self.actions.get("jobs", lambda: None)())
         jobs.pack(side="left", padx=(6, 0))
@@ -169,12 +175,19 @@ class BatchesTab(ttk.Frame):
         can = bool(b and b.next_page and b.next_page in self.actions)
         self.next_btn.configure(state="normal" if can else "disabled",
                                 text=f"Go to: {b.next_step}" if can else "Go to next step")
+        self.labels_btn.configure(state="normal" if b and b.files.get("job")
+                                  and "labels" in self.actions else "disabled")
         self.detail.configure(text=b.folder if b else "")
 
     def go_next(self):
         b = self._selected()
         if b and b.next_page in self.actions:
             self.actions[b.next_page](b)
+
+    def go_labels(self):
+        b = self._selected()
+        if b and b.files.get("job") and "labels" in self.actions:
+            self.actions["labels"](b)
 
     def open_folder(self):
         b = self._selected()

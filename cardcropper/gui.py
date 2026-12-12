@@ -959,7 +959,8 @@ def main():
         ops.history_var.set(saved_history)
     sh_.add_page("batches", lambda m: BatchesTab(m, actions={
         "grade": to_grade, "condition": to_condition, "variants": to_variants,
-        "batch": to_ops, "pricebatch": to_pricebatch, "jobs": open_jobs}))
+        "batch": to_ops, "pricebatch": to_pricebatch, "jobs": open_jobs,
+        "labels": lambda b: to_labels(b.files.get("job"))}))
 
     workers = (crop, split, condition, ops, grade, prices, lib, lookup)
     busy = lambda: any(                                     # noqa: E731

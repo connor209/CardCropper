@@ -163,7 +163,8 @@ def blind_checks():
 def pipeline_checks(work):
     """The Batches page's status follows the files each step leaves behind."""
     import json as _json
-    from cardcropper import batches, grading, pipeline
+    import tkinter as tk
+    from cardcropper import batches, grading, pipeline, ui
     root = os.path.join(work, "pipeline")
     folder = os.path.join(root, "26.11.22 - 001", "cropped")
     os.makedirs(folder)
@@ -200,6 +201,35 @@ def pipeline_checks(work):
     with open(os.path.join(folder, "job.json"), "w", encoding="utf-8") as fh:
         _json.dump({"jobName": "KA", "jobId": "j1", "results": {"cards": []}}, fh)
     check(status().files.get("job"), "saved job data not found by its jobName")
+    # The Batches page's Stream labels button: off without job data, on with
+    # it, and it hands over the batch whose job it is.
+    from cardcropper.batches_tab import BatchesTab
+    opened = []
+    try:
+        root_w = tk.Tk()
+    except Exception:                                       # noqa: BLE001
+        root_w = None                                       # no display: window_checks says so
+    try:
+        if root_w is None:
+            raise StopIteration
+        ui.apply_theme(root_w)
+        frame = tk.Frame(root_w)
+        bt = BatchesTab(frame, actions={"labels": opened.append})
+        bt._fill(pipeline.scan(root))
+        iid = [i for i, x in bt.batches.items() if x.name == "KA"][0]
+        bt.tv.selection_set(iid)
+        bt._picked()
+        check(str(bt.labels_btn.cget("state")) == "normal", "Stream labels off with job data")
+        bt.go_labels()
+        check(len(opened) == 1 and opened[0].files.get("job"), f"labels not opened: {opened}")
+        bt.batches[iid].files.pop("job")
+        bt._picked()
+        check(str(bt.labels_btn.cget("state")) == "disabled", "Stream labels on without a job")
+    except StopIteration:
+        pass
+    finally:
+        if root_w is not None:
+            root_w.destroy()
     with open(os.path.join(folder, "variant-queue-KA.csv"), "w", encoding="utf-8") as fh:
         fh.write("sku,decision\nKA1,correct\n")
     with open(os.path.join(folder, "priced-KA.json"), "w", encoding="utf-8") as fh:
