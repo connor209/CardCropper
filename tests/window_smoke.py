@@ -517,7 +517,8 @@ def cu_tab_checks(work):
         ui.apply_theme(root)
         page = tk.Frame(root)
         page.pack(fill="both", expand=True)
-        tab = CardUploaderTab(page, actions={"market": went.append})
+        opened = []
+        tab = CardUploaderTab(page, actions={"market": went.append, "labels": opened.append})
         deadline = _time.time() + 10
         while _time.time() < deadline and len(tab.tv.get_children()) < 3:
             root.update()
@@ -536,6 +537,24 @@ def cu_tab_checks(work):
         tab.tv.selection_set(tab.tv.get_children()[0])
         tab._to_market()
         check(went == ["Card 3"], f"Sold prices did not send the title: {went}")
+        tab._to_labels()
+        check(opened == [tab.job_path] and tab.job_path.endswith("job-KU.json"),
+              f"Stream labels… did not hand over the job: {opened}")
+
+        # The Stream labels page, opened on that job, lists its graded card.
+        from cardcropper.labels_tab import LabelsTab
+        lpage = tk.Frame(root)
+        lt = LabelsTab(lpage)
+        lt.load(tab.job_path)
+        deadline = _time.time() + 10
+        while _time.time() < deadline and not lt.tv.get_children():
+            root.update()
+            _time.sleep(0.05)
+        lrows = [lt.tv.item(i, "values") for i in lt.tv.get_children()]
+        check([r[0] for r in lrows] == ["KU1"] and lrows[0][5] == "NM",
+              f"Stream labels did not list the graded card: {lrows}")
+        check(lt.make_btn.cget("text") == "Make 1 label", lt.make_btn.cget("text"))
+        lpage.destroy()
 
         # Grade by eye: keys save and move on; a regrade replaces; undo; crease rule.
         from cardcropper import eye_grade, library

@@ -878,7 +878,8 @@ on it.
    applies. HOLD cards get no label; cards not graded are left out unless
    **Include cards not graded** is ticked (then they carry CardUploader's own
    condition, marked in the list).
-2. **Pick the job** on Stream labels. Each card shows as its label will print,
+2. **Pick the job** on Stream labels — or press **Stream labels…** on the
+   CardUploader page, which opens it on the job you have there. Each card shows as its label will print,
    with a preview of the selected one.
 3. **Fix what the job data lacks** — a set code, a Chinese card in a Japanese
    job — by double-clicking the card. Select several to set one field on all

@@ -929,9 +929,14 @@ def main():
         if lookup is not None:
             sh_.show("lookup")
             lookup.search(title)
+    def to_labels(job_path):
+        sh_.show("labels")
+        page = sh_.objects.get("labels")
+        if page is not None and job_path:
+            page.load(job_path)
     sh_.add_page("carduploader", lambda m: CardUploaderTab(m, actions={
         "market": lambda title: (sh_.show("prices"), prices.lookup(title)),
-        "lookup": to_lookup, "jobs": open_jobs}))
+        "lookup": to_lookup, "jobs": open_jobs, "labels": to_labels}))
     # Price batches: a CardUploader job priced by Comp Finder's house rules.
     from .price_batch_tab import PriceBatchTab
     sh_.add_page("pricebatch", lambda m: PriceBatchTab(m, actions={"jobs": open_jobs}))

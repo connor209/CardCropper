@@ -172,6 +172,10 @@ class LabelsTab(ttk.Frame):
     def load(self, path):
         folders.remember("variants", path)
         self.job_path = path
+        here = [i for i, (_, p, _) in enumerate(self.jobs)
+                if os.path.normcase(p) == os.path.normcase(os.path.abspath(path))]
+        if here and self.job_box.current() != here[0]:
+            self.job_box.current(here[0])
 
         def run():
             try:

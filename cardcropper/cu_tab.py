@@ -44,7 +44,7 @@ def _money(v):
 
 class CardUploaderTab(ttk.Frame):
     def __init__(self, master, actions=None):
-        """`actions`: market(title), lookup(title), jobs() — set by the window."""
+        """`actions`: market(title), lookup(title), jobs(), labels(job_path) — set by the window."""
         super().__init__(master, padding=10)
         self.grid(sticky="nsew")
         master.columnconfigure(0, weight=1)
@@ -85,6 +85,10 @@ class CardUploaderTab(ttk.Frame):
                                  "when the job has them. Then, in the extension on the "
                                  "job's CardUploader page: Apply a change file → check the "
                                  "diff → Apply.")
+        self.labels_btn = ttk.Button(bar, text="Stream labels…", command=self._to_labels)
+        self.labels_btn.grid(row=0, column=7, padx=(6, 0))
+        ui.tip(self.labels_btn, "Open this job on the Stream labels page: a 51 × 25 mm label "
+                                "per graded card, with quantities, as a PDF to print.")
         b = ttk.Button(bar, text="CardUploader jobs…", command=self._fetch)
         b.grid(row=0, column=2, padx=(6, 0))
         ui.tip(b, "Fetch a job from CardUploader with a token from the extension, or collect "
@@ -499,6 +503,10 @@ class CardUploaderTab(ttk.Frame):
         self._fill()
         if keep and self.tv.exists(keep[0]):
             self.tv.selection_set(keep[0])
+
+    def _to_labels(self):
+        if self.actions.get("labels"):
+            self.actions["labels"](self.job_path or None)
 
     def _to_market(self):
         c = self._sel()
