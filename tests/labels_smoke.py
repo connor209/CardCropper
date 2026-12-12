@@ -94,6 +94,24 @@ def main():
         again = {lab["sku"]: lab for lab, _ in labels.job_labels(path, audits_path=audits)}
         check(again["KA2"]["language"] == "Chinese" and "bogus" not in again["KA2"], again["KA2"])
 
+        # Quantity: a card not graded but known NM, 100 copies, prints 100 pages;
+        # 0 prints none; a typo is refused rather than printed.
+        labels.save_overrides(ov, {"KA4": {"condition": "nm", "qty": "100"},
+                                   "KA10": {"qty": "0"}})
+        q = {lab["sku"]: (lab, st) for lab, st in labels.job_labels(path, audits_path=audits)}
+        check(q["KA4"][1] == "by hand" and labels.quantity(q["KA4"][0]) == 100, q["KA4"])
+        check(labels.quantity(q["KA2"][0]) == 1, "qty defaults to 1")
+        pages = labels.expand([lab for lab, st in q.values() if st in ("graded", "by hand")])
+        check(len(pages) == 102 and sum(p["sku"] == "KA4" for p in pages) == 100,
+              f"{len(pages)} pages")
+        check(labels.parse_qty("100") == 100 and labels.parse_qty("1e3") is None
+              and labels.parse_qty(str(labels.MAX_QTY + 1)) is None
+              and labels.parse_qty("-2") is None, "parse_qty")
+        check(labels.quantity({"qty": "junk"}) == 1, "unreadable qty prints one")
+        data = labels.pdf_bytes([q["KA4"][0], q["KA10"][0]])
+        check(len(re.findall(rb"/Type /Page\b", data)) == 100, "qty pages in the PDF")
+        labels.save_overrides(ov, {})
+
         # The hand-made layout, to the hundredth of a point.
         lay = labels.layout(mew)
         check(abs(lay["page"][0] - 144.567) < 0.01 and abs(lay["page"][1] - 70.866) < 0.01,

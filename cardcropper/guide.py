@@ -250,7 +250,10 @@ prices on Market. Read-only: changes still go through the change file and the ex
 3. Fix what the job data has wrong or lacks — a set code, the language of a Chinese card —
    by double-clicking the card (select several to set one field on all of them). Edits are
    kept for the job in labels-<job>.json, so making the labels again keeps them.
-4. Make labels: one PDF, one page per card at the label size, beside the job, opened to
+4. Quantity: Set quantity… prints that many copies of the selected labels — 100 of a card
+   you know is NM without grading each one. A card not graded needs a condition first
+   (Edit label…); one set by hand prints without ticking Include cards not graded.
+5. Make labels: one PDF, a page per copy at the label size, beside the job, opened to
    print. Select several cards first to print just those.
 
 Print at 100% / actual size on the label printer, not "fit to page"."""),

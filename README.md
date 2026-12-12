@@ -884,8 +884,14 @@ on it.
    job — by double-clicking the card. Select several to set one field on all
    of them. Corrections are kept in `labels-<job>.json` beside the job, so
    making the labels again keeps them; **Undo my edits** forgets them.
-4. **Make labels** writes `labels-<job>-51x25mm.pdf` beside the job and opens
-   it. With several cards selected, only those. Print at actual size, not "fit
+4. **Set quantity…** prints that many copies of the selected labels — 100 of a
+   card you know is NM, without grading each copy. 0 prints none; up to 2000.
+   A card not graded needs a condition first: **Edit label…** → Condition NM.
+   A condition set by hand counts as "set by hand" and prints without ticking
+   **Include cards not graded**. The quantity is kept with the other
+   corrections.
+5. **Make labels** writes `labels-<job>-51x25mm.pdf` beside the job and opens
+   it, a page per copy. With several cards selected, only those. Print at actual size, not "fit
    to page". Another label size (the boxes beside **Label size**) scales the
    same layout.
 

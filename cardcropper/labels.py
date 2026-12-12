@@ -54,8 +54,12 @@ BADGE_DROP = 0.3053
 #: Gap kept between the language line and the badge.
 BADGE_GAP = 3.0
 
-FIELDS = ("sku", "name", "set", "number", "finish", "language", "year", "condition")
-EDITABLE = ("name", "set", "number", "finish", "language", "year", "condition")
+FIELDS = ("sku", "name", "set", "number", "finish", "language", "year", "condition", "qty")
+EDITABLE = ("name", "set", "number", "finish", "language", "year", "condition", "qty")
+
+#: Most copies of one label in a run — a typo of 10000 for 100 is refused,
+#: not printed.
+MAX_QTY = 2000
 
 #: Widths per 1000 units of Windows-1252 codes 32-255, from the fonts' AFM files.
 _WIDTHS = {
@@ -213,7 +217,31 @@ def label_from_card(c, language, condition, variant=None):
         "language": _first(c, _LANGUAGE_KEYS) or language,
         "year": year_of(c),
         "condition": (condition or "").upper(),
+        "qty": "1",
     }
+
+
+def quantity(label):
+    """How many copies of `label` to print: a whole number 0-MAX_QTY, 1 if unreadable."""
+    try:
+        n = int(str(label.get("qty", "1")).strip() or "1")
+    except ValueError:
+        return 1
+    return max(0, min(MAX_QTY, n))
+
+
+def parse_qty(text):
+    """A typed quantity as an int, or None if it is not a whole number 0-MAX_QTY."""
+    t = str(text or "").strip()
+    if not t.isdigit():
+        return None
+    n = int(t)
+    return n if n <= MAX_QTY else None
+
+
+def expand(labels_):
+    """Every label repeated by its quantity, in order: the pages to print."""
+    return [lab for lab in labels_ for _ in range(quantity(lab))]
 
 
 def overrides_path(job_path, job):
@@ -240,8 +268,10 @@ def save_overrides(path, overrides):
 def job_labels(job_path, job=None, grades_path=None, audits_path=None, overrides=None):
     """
     [(label, status)] for every card of a job, in SKU order. `status` is
-    'graded', 'not graded' (CardUploader's own condition is on the label) or
-    'HOLD' (no label: the card is not going up).
+    'graded', 'by hand' (not graded, but a condition was typed for it on the
+    Stream labels page — a run of copies known to be NM, say), 'not graded'
+    (CardUploader's own condition is on the label) or 'HOLD' (no label: the
+    card is not going up).
     """
     from . import audits, house_batch
     job = job if job is not None else variants.load_job(job_path)
@@ -283,9 +313,12 @@ def job_labels(job_path, job=None, grades_path=None, audits_path=None, overrides
         else:
             status, cond = "not graded", str(c.get("condition") or "").upper()
         lab = label_from_card(c, language, cond, chosen.get(sku))
-        for k, v in (overrides.get(sku) or {}).items():
+        mine = overrides.get(sku) or {}
+        for k, v in mine.items():
             if k in EDITABLE:
                 lab[k] = str(v)
+        if status == "not graded" and str(mine.get("condition") or "").strip():
+            status = "by hand"
         out.append((lab, status))
     out.sort(key=lambda t: _natural(t[0]["sku"]))
     return out
@@ -373,7 +406,8 @@ def _page_stream(lay):
 
 
 def pdf_bytes(labels, size=DEFAULT_SIZE):
-    """A PDF with one page per label, each page the label's size."""
+    """A PDF with a page per copy of each label (its qty), each page the label's size."""
+    labels = expand(labels)
     if not labels:
         raise ValueError("no labels to print")
     objs = {}

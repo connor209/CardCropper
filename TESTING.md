@@ -58,6 +58,7 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Vintage NM shows LP; Include cards not graded adds the rest, marked.
 - [ ] Double-click a card, fix the language or set code; Make labels again — the fix is still there.
 - [ ] Select a few cards → Make N labels (selected) prints only those.
+- [ ] Set quantity… 100 on an ungraded card after Edit label… → Condition NM: it shows "set by hand", the button counts 100 more, the PDF has 100 pages of it.
 - [ ] The PDF prints at actual size on the label printer, one label per page, nothing cut off.
 
 ## 4. Condition a CSV

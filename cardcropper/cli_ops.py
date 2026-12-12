@@ -380,15 +380,18 @@ def labels_cmd(argv):
     job = variants.load_job(a.job)
     items = labels.job_labels(a.job, job, grades_path=a.grades, audits_path=paths()["audits"])
     todo = [lab for lab, st in items
-            if (st == "graded" or (a.all and st == "not graded")) and lab.get("condition")]
+            if (st in ("graded", "by hand") or (a.all and st == "not graded"))
+            and lab.get("condition")]
     held = [lab["sku"] for lab, st in items if st == "HOLD"]
     left = [lab["sku"] for lab, st in items if st == "not graded" and not a.all]
-    if not todo:
-        print("no labels: no card is graded (grade the job, or pass --all)")
+    if not labels.expand(todo):
+        print("no labels: no card is graded (grade the job, or pass --all), or every "
+              "quantity is 0")
         return 1
     out = a.out or labels.pdf_path(a.job, job, (w, h))
     labels.write_pdf(out, todo, (w, h))
-    print(f"{len(todo)} label(s) -> {out}")
+    pages = len(labels.expand(todo))
+    print(f"{pages} label(s) for {len(todo)} card(s) -> {out}")
     if held:
         print(f"  held, no label: {', '.join(held)}")
     if left:

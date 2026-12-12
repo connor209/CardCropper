@@ -101,6 +101,7 @@ class LabelsTab(ttk.Frame):
             ("set", "Set", 190), ("number", "Number · print", 120),
             ("language", "Language · year", 120), ("condition", "Cond.", 50,
                                                     {"anchor": "center"}),
+            ("qty", "Qty", 45, {"anchor": "e"}),
             ("status", "", 90)), height=18, selectmode="extended")
         wrap.grid(row=0, column=0, sticky="nsew")
         self.tv.tag_configure("ungraded", foreground=ui.C.get("muted", "#777"))
@@ -123,6 +124,11 @@ class LabelsTab(ttk.Frame):
         b.pack(anchor="w")
         ui.tip(b, "Correct the selected labels: name, set, number, print, language, year, "
                   "condition. Kept for this job in labels-<job>.json.")
+        b = ttk.Button(right, text="Set quantity…", command=self.set_qty)
+        b.pack(anchor="w", pady=(6, 0))
+        ui.tip(b, "How many copies of the selected labels to print — 100 copies of a card you "
+                  "know is NM, say, without grading each. Give it a condition with Edit "
+                  "label… if it is not graded. 0 prints none.")
         b = ttk.Button(right, text="Undo my edits", style="Ghost.TButton", command=self.reset)
         b.pack(anchor="w", pady=(6, 0))
         ui.tip(b, "Forget the corrections made to the selected labels, back to the job data.")
@@ -210,7 +216,7 @@ class LabelsTab(ttk.Frame):
 
     def _shown(self):
         return [(lab, st) for lab, st in self.items
-                if st == "graded" or (st == "not graded" and self.ungraded.get())]
+                if st in ("graded", "by hand") or (st == "not graded" and self.ungraded.get())]
 
     def _fill(self):
         keep = set(self.tv.selection())
@@ -225,12 +231,14 @@ class LabelsTab(ttk.Frame):
             status = ("HOLD — no label" if st == "HOLD" else
                       "no condition" if not lab.get("condition") else
                       "can't print all" if problem else
-                      "not graded" if st == "not graded" else "")
+                      "not graded" if st == "not graded" else
+                      "set by hand" if st == "by hand" else "")
             iid = f"s{lab['sku']}"
             if iid in self.rows:
                 iid = f"{iid}-{len(self.rows)}"
             self.tv.insert("", "end", iid=iid, values=(
-                lab["sku"], name, set_, num, lang, lab.get("condition", ""), status),
+                lab["sku"], name, set_, num, lang, lab.get("condition", ""),
+                labels.quantity(lab), status),
                 tags=("problem",) if problem else ("ungraded",) if st != "graded" else ())
             self.rows[iid] = (lab, st)
         ui.restripe(self.tv)
@@ -242,11 +250,15 @@ class LabelsTab(ttk.Frame):
             self.tv.selection_set(first)
             self.tv.see(first)
         graded = sum(1 for _, st in self.items if st == "graded")
+        hand = sum(1 for _, st in self.items if st == "by hand")
         held = sum(1 for _, st in self.items if st == "HOLD")
         name = (self.job or {}).get("jobName", "")
         self.head.configure(text=f"{name}: {len(self.items)} cards — {graded} graded, "
-                                 f"{len(self.items) - graded - held} not graded, {held} held. "
-                                 f"{len(self._printable(self._targets()))} labels to print.")
+                                 + (f"{hand} set by hand, " if hand else "")
+                                 + f"{len(self.items) - graded - hand - held} not graded, "
+                                 f"{held} held. "
+                                 f"{len(labels.expand(self._printable(self._targets())))} "
+                                 "labels to print.")
         self._label_button()
         self._preview()
 
@@ -263,7 +275,7 @@ class LabelsTab(ttk.Frame):
 
     def _label_button(self):
         sel = self._selected()
-        n = len(self._printable(self._targets()))
+        n = len(labels.expand(self._printable(self._targets())))
         self.make_btn.configure(text=f"Make {n} label{'s' if n != 1 else ''}"
                                      + (" (selected)" if len(sel) > 1 else ""))
 
@@ -311,6 +323,10 @@ class LabelsTab(ttk.Frame):
             notes.append("Held — this card gets no label.")
         elif st == "not graded":
             notes.append("Not graded: the condition is CardUploader's, not yours.")
+        elif st == "by hand":
+            notes.append("Not graded: the condition was set by hand here.")
+        if labels.quantity(lab) != 1:
+            notes.append(f"Prints {labels.quantity(lab)} copies.")
         if not lab.get("condition") and st != "HOLD":
             notes.append("No condition, so no label — grade it, or Edit label….")
         if any(labels.unprintable(t) for t in labels.lines(lab)):
@@ -337,7 +353,8 @@ class LabelsTab(ttk.Frame):
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
         names = {"name": "Name", "set": "Set (code)", "number": "Number", "finish": "Print",
-                 "language": "Language", "year": "Year", "condition": "Condition"}
+                 "language": "Language", "year": "Year", "condition": "Condition",
+                 "qty": "Copies (qty)"}
         vars_ = {}
         for r, f in enumerate(labels.EDITABLE):
             ttk.Label(body, text=names[f]).grid(row=r, column=0, sticky="w", pady=2)
@@ -354,6 +371,11 @@ class LabelsTab(ttk.Frame):
                 .grid(row=len(labels.EDITABLE), column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         def save(_e=None):
+            q, was_q = vars_["qty"]
+            if q.get().strip() != was_q.strip() and labels.parse_qty(q.get()) is None:
+                messagebox.showerror("Edit label", f"Copies must be a whole number from 0 to "
+                                     f"{labels.MAX_QTY}.", parent=dlg)
+                return
             path = self._overrides()
             ov = labels.read_overrides(path)
             for lab, _ in sel:
@@ -362,6 +384,9 @@ class LabelsTab(ttk.Frame):
                     val = v.get().strip()
                     if f == "condition":
                         val = val.upper()
+                    if f == "qty" and val:
+                        val = str(labels.parse_qty(val) if labels.parse_qty(val) is not None
+                                  else labels.quantity(lab))
                     if val != was.strip() or (len(sel) == 1 and val != lab.get(f, "")):
                         mine[f] = val
                         lab[f] = val
@@ -383,6 +408,31 @@ class LabelsTab(ttk.Frame):
         dlg.bind("<Return>", save)
         dlg.bind("<Escape>", lambda _e: dlg.destroy())
 
+    def set_qty(self):
+        from tkinter import simpledialog
+        sel = self._selected()
+        if not sel or not self.job:
+            return
+        now = {labels.quantity(lab) for lab, _ in sel}
+        which = "this label" if len(sel) == 1 else f"each of the {len(sel)} selected labels"
+        text = simpledialog.askstring(
+            "Set quantity", f"Copies of {which} to print (0-{labels.MAX_QTY}):", parent=self,
+            initialvalue=str(now.pop()) if len(now) == 1 else "")
+        if text is None:
+            return
+        n = labels.parse_qty(text)
+        if n is None:
+            messagebox.showerror("Set quantity", f"Copies must be a whole number from 0 to "
+                                 f"{labels.MAX_QTY}.", parent=self)
+            return
+        path = self._overrides()
+        ov = labels.read_overrides(path)
+        for lab, _ in sel:
+            ov.setdefault(lab["sku"], {})["qty"] = str(n)
+            lab["qty"] = str(n)
+        labels.save_overrides(path, ov)
+        self._fill()
+
     def reset(self):
         sel = self._selected()
         if not sel or not self.job:
@@ -400,9 +450,10 @@ class LabelsTab(ttk.Frame):
         if not self.job:
             return
         todo = self._printable(self._targets())
-        if not todo:
+        if not labels.expand(todo):
             messagebox.showinfo("Stream labels", "No labels to make: no card here has a "
-                                "condition. Grade the job first, or tick Include cards not "
+                                "condition, or every quantity is 0. Grade the job first, set "
+                                "a condition with Edit label…, or tick Include cards not "
                                 "graded.", parent=self)
             return
         size = self.size()
@@ -410,11 +461,12 @@ class LabelsTab(ttk.Frame):
         path = labels.pdf_path(self.job_path, self.job, size)
         try:
             labels.write_pdf(path, todo, size)
+            pages = len(labels.expand(todo))
         except OSError as exc:
             messagebox.showerror("Stream labels", f"Could not write {path}: {exc}\n\nIs it "
                                  "open in a PDF viewer? Close it and try again.", parent=self)
             return
-        self.head.configure(text=f"{len(todo)} labels → {path}")
+        self.head.configure(text=f"{pages} labels → {path}")
         _open(path)
 
 
