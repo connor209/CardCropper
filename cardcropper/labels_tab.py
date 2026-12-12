@@ -107,11 +107,28 @@ class LabelsTab(ttk.Frame):
         self.tv.tag_configure("ungraded", foreground=ui.C.get("muted", "#777"))
         self.tv.tag_configure("problem", foreground=ui.C.get("bad", "#b00020"))
         self.tv.bind("<<TreeviewSelect>>", lambda _e: (self._preview(), self._label_button()))
-        self.tv.bind("<Double-1>", lambda _e: self.edit())
+        self._before = ()
+        # The widget's own bindings run before Treeview's, so the selection is
+        # read here before a click replaces it: a double-click inside a
+        # selection of several edits all of them instead of collapsing to one.
+        self.tv.bind("<ButtonPress-1>", lambda _e: setattr(
+            self, "_before", self.tv.selection()), add="+")
+        self.tv.bind("<Double-1>", self._double)
         self.tv.bind("<Return>", lambda _e: self.edit())
-        ui.tip(self.tv, "Each card's label as it will print. Double-click (or Enter) to "
-                        "correct it — with several selected, a field you change is set on "
-                        "all of them.")
+        self.tv.bind("<Control-a>", self.select_all)
+        self.tv.bind("<Control-A>", self.select_all)
+        self.tv.bind("<Escape>", lambda _e: self.tv.selection_set(()))
+        self.tv.bind("<Button-3>", self._menu)
+        self.tv.bind("<Button-2>", self._menu)
+        ui.tip(self.tv, "Each card's label as it will print. Ctrl-click or Shift-click to "
+                        "pick several (Ctrl+A for all), then double-click, Enter or Edit — "
+                        "a field you change is set on all of them. Right-click for quick "
+                        "edits.")
+        hint = ttk.Label(left, style="Muted.TLabel",
+                         text="Ctrl-click / Shift-click to pick several · Ctrl+A all · "
+                              "double-click or Enter to edit them together · right-click "
+                              "for quick edits")
+        hint.grid(row=1, column=0, sticky="w", pady=(4, 0))
         pane.add(left, weight=3)
 
         right = ttk.Frame(pane, padding=(14, 0, 0, 0))
@@ -120,15 +137,18 @@ class LabelsTab(ttk.Frame):
                                 height=int(labels._BASE_H * PREVIEW) + 8,        # noqa: SLF001
                                 background="#e6e8ec", highlightthickness=0)
         self.canvas.pack(anchor="w", pady=(6, 6))
-        b = ttk.Button(right, text="Edit label…", command=self.edit)
+        self.edit_btn = b = ttk.Button(right, text="Edit label…", command=self.edit)
         b.pack(anchor="w")
         ui.tip(b, "Correct the selected labels: name, set, number, print, language, year, "
                   "condition. Kept for this job in labels-<job>.json.")
-        b = ttk.Button(right, text="Set quantity…", command=self.set_qty)
+        self.qty_btn = b = ttk.Button(right, text="Set quantity…", command=self.set_qty)
         b.pack(anchor="w", pady=(6, 0))
         ui.tip(b, "How many copies of the selected labels to print — 100 copies of a card you "
                   "know is NM, say, without grading each. Give it a condition with Edit "
                   "label… if it is not graded. 0 prints none.")
+        b = ttk.Button(right, text="Select all", style="Ghost.TButton", command=self.select_all)
+        b.pack(anchor="w", pady=(6, 0))
+        ui.tip(b, "Select every label listed (Ctrl+A), to edit them all at once.")
         b = ttk.Button(right, text="Undo my edits", style="Ghost.TButton", command=self.reset)
         b.pack(anchor="w", pady=(6, 0))
         ui.tip(b, "Forget the corrections made to the selected labels, back to the job data.")
@@ -279,6 +299,10 @@ class LabelsTab(ttk.Frame):
 
     def _label_button(self):
         sel = self._selected()
+        many = len(sel) > 1
+        self.edit_btn.configure(text=f"Edit {len(sel)} labels…" if many else "Edit label…")
+        self.qty_btn.configure(text=f"Set quantity of {len(sel)}…" if many else
+                               "Set quantity…")
         n = len(labels.expand(self._printable(self._targets())))
         self.make_btn.configure(text=f"Make {n} label{'s' if n != 1 else ''}"
                                      + (" (selected)" if len(sel) > 1 else ""))
@@ -345,6 +369,57 @@ class LabelsTab(ttk.Frame):
     def _overrides(self):
         return labels.overrides_path(self.job_path, self.job or {})
 
+    def select_all(self, _e=None):
+        kids = self.tv.get_children()
+        self.tv.selection_set(kids)
+        return "break"
+
+    def _double(self, e):
+        row = self.tv.identify_row(e.y)
+        if row and row in self._before and len(self._before) > 1:
+            self.tv.selection_set(self._before)
+        self.edit()
+        return "break"
+
+    def _menu(self, e):
+        row = self.tv.identify_row(e.y)
+        if row and row not in self.tv.selection():
+            self.tv.selection_set(row)
+        sel = self._selected()
+        if not sel:
+            return
+        n = len(sel)
+        what = f"{n} labels" if n > 1 else "label"
+        m = tk.Menu(self, tearoff=False)
+        m.add_command(label=f"Edit {what}…", command=self.edit)
+        cond = tk.Menu(m, tearoff=False)
+        for c in labels.CONDITIONS:
+            cond.add_command(label=c, command=lambda c=c: self.set_field("condition", c))
+        m.add_cascade(label="Condition", menu=cond)
+        m.add_command(label="Quantity…", command=self.set_qty)
+        m.add_separator()
+        m.add_command(label="Select all", command=self.select_all)
+        m.add_command(label=f"Undo my edits to {what}", command=self.reset)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def set_field(self, field, value):
+        """Set one field on every selected label, and keep it."""
+        sel = self._selected()
+        if not sel or not self.job:
+            return
+        path = self._overrides()
+        try:
+            labels.save_overrides(path, labels.apply_edits(
+                labels.read_overrides(path), [lab for lab, _ in sel], {field: value}))
+        except OSError as exc:
+            messagebox.showerror("Stream labels", f"Could not save the edits: {exc}",
+                                 parent=self)
+            return
+        self.load(self.job_path)
+
     def edit(self):
         sel = self._selected()
         if not sel or not self.job:
@@ -359,20 +434,32 @@ class LabelsTab(ttk.Frame):
         names = {"name": "Name", "set": "Set (code)", "number": "Number", "finish": "Print",
                  "language": "Language", "year": "Year", "condition": "Condition",
                  "qty": "Copies (qty)"}
+        labs = [lab for lab, _ in sel]
+        if "qty" in labels.EDITABLE:
+            for lab in labs:
+                lab.setdefault("qty", "1")
         vars_ = {}
         for r, f in enumerate(labels.EDITABLE):
             ttk.Label(body, text=names[f]).grid(row=r, column=0, sticky="w", pady=2)
-            v = tk.StringVar(value=first.get(f, "") if len(sel) == 1 or all(
-                lab.get(f, "") == first.get(f, "") for lab, _ in sel) else "")
-            e = ttk.Entry(body, textvariable=v, width=44)
+            same = labels.common(labs, f)
+            v = tk.StringVar(value=same if same is not None else "")
+            if f == "condition":
+                e = ttk.Combobox(body, textvariable=v, values=labels.CONDITIONS, width=42)
+            else:
+                e = ttk.Entry(body, textvariable=v, width=44)
             e.grid(row=r, column=1, sticky="ew", pady=2, padx=(8, 0))
+            if same is None:
+                ttk.Label(body, style="Muted.TLabel", text="mixed").grid(
+                    row=r, column=2, sticky="w", padx=(6, 0))
             vars_[f] = (v, v.get())
             if r == 0:
                 e.focus_set()
         if len(sel) > 1:
-            ttk.Label(body, style="Muted.TLabel", wraplength=380, justify="left",
-                      text="Only the fields you change are set on every selected label.")\
-                .grid(row=len(labels.EDITABLE), column=0, columnspan=2, sticky="w", pady=(6, 0))
+            ttk.Label(body, style="Muted.TLabel", wraplength=420, justify="left",
+                      text=f"Editing {len(sel)} labels. Only the fields you change are set on "
+                           "all of them; the rest — and any marked mixed that you leave "
+                           "blank — stay as each label has them.")\
+                .grid(row=len(labels.EDITABLE), column=0, columnspan=3, sticky="w", pady=(6, 0))
 
         def save(_e=None):
             q, was_q = vars_["qty"]
@@ -380,29 +467,22 @@ class LabelsTab(ttk.Frame):
                 messagebox.showerror("Edit label", f"Copies must be a whole number from 0 to "
                                      f"{labels.MAX_QTY}.", parent=dlg)
                 return
-            path = self._overrides()
-            ov = labels.read_overrides(path)
-            for lab, _ in sel:
-                mine = ov.setdefault(lab["sku"], {})
-                for f, (v, was) in vars_.items():
-                    val = v.get().strip()
-                    if f == "condition":
-                        val = val.upper()
-                    if f == "qty" and val:
-                        val = str(labels.parse_qty(val) if labels.parse_qty(val) is not None
-                                  else labels.quantity(lab))
-                    if val != was.strip() or (len(sel) == 1 and val != lab.get(f, "")):
-                        mine[f] = val
-                        lab[f] = val
-                if not mine:
-                    ov.pop(lab["sku"], None)
-            try:
-                labels.save_overrides(path, ov)
-            except OSError as exc:
-                messagebox.showerror("Edit label", f"Could not save the edits: {exc}", parent=dlg)
-                return
+            changes = {f: v.get().strip() for f, (v, was) in vars_.items()
+                       if v.get().strip() != was.strip()}
+            if "qty" in changes:
+                changes["qty"] = str(labels.parse_qty(changes["qty"]))
             dlg.destroy()
-            self._fill()
+            if not changes:
+                return
+            path = self._overrides()
+            try:
+                labels.save_overrides(path, labels.apply_edits(
+                    labels.read_overrides(path), labs, changes))
+            except OSError as exc:
+                messagebox.showerror("Edit label", f"Could not save the edits: {exc}",
+                                     parent=self)
+                return
+            self.load(self.job_path)
         btns = ttk.Frame(body)
         btns.grid(row=len(labels.EDITABLE) + 1, column=0, columnspan=2, sticky="e", pady=(10, 0))
         ttk.Button(btns, text="Cancel", style="Ghost.TButton",
@@ -411,6 +491,10 @@ class LabelsTab(ttk.Frame):
             side="right", padx=(0, 6))
         dlg.bind("<Return>", save)
         dlg.bind("<Escape>", lambda _e: dlg.destroy())
+        dlg.update_idletasks()
+        top = self.winfo_toplevel()
+        dlg.geometry(f"+{top.winfo_rootx() + max(0, (top.winfo_width() - dlg.winfo_width()) // 2)}"
+                     f"+{top.winfo_rooty() + max(0, (top.winfo_height() - dlg.winfo_height()) // 3)}")
 
     def set_qty(self):
         from tkinter import simpledialog
@@ -429,13 +513,7 @@ class LabelsTab(ttk.Frame):
             messagebox.showerror("Set quantity", f"Copies must be a whole number from 0 to "
                                  f"{labels.MAX_QTY}.", parent=self)
             return
-        path = self._overrides()
-        ov = labels.read_overrides(path)
-        for lab, _ in sel:
-            ov.setdefault(lab["sku"], {})["qty"] = str(n)
-            lab["qty"] = str(n)
-        labels.save_overrides(path, ov)
-        self._fill()
+        self.set_field("qty", str(n))
 
     def reset(self):
         sel = self._selected()

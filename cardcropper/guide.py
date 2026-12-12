@@ -248,8 +248,10 @@ prices on Market. Read-only: changes still go through the change file and the ex
    language · year, condition. Cards held (HOLD) get no label; cards not graded are left
    out unless Include cards not graded is ticked.
 3. Fix what the job data has wrong or lacks — a set code, the language of a Chinese card —
-   by double-clicking the card (select several to set one field on all of them). Edits are
-   kept for the job in labels-<job>.json, so making the labels again keeps them.
+   by double-clicking the card. To change many at once, Ctrl-click or Shift-click them
+   (Ctrl+A or Select all for every one) and double-click, Enter or Edit N labels…: a field
+   you change is set on all of them, the rest stay as each has them. Right-click for quick
+   edits (condition, quantity). Edits are kept in labels-<job>.json beside the job.
 4. Quantity: Set quantity… prints that many copies of the selected labels — 100 of a card
    you know is NM without grading each one. A card not graded needs a condition first
    (Edit label…); one set by hand prints without ticking Include cards not graded.

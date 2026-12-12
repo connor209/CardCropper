@@ -112,6 +112,20 @@ def main():
         check(len(re.findall(rb"/Type /Page\b", data)) == 100, "qty pages in the PDF")
         labels.save_overrides(ov, {})
 
+        # Multi-edit: a field changed on several labels is set on all of them,
+        # and only that field — each keeps the rest of its own.
+        many = [dict(by["KA2"][0]), dict(by["KA3"][0])]
+        check(labels.common(many, "condition") == "LP" and labels.common(many, "name") is None,
+              "common / mixed")
+        ov2 = labels.apply_edits({"KA3": {"set": "Base Set (BS)"}}, many,
+                                 {"language": "English", "condition": "nm", "bogus": "x"})
+        check([m["language"] for m in many] == ["English", "English"]
+              and [m["condition"] for m in many] == ["NM", "NM"]
+              and [m["name"] for m in many] == ["Mew", "Charizard"], f"multi-edit: {many}")
+        check(ov2 == {"KA2": {"language": "English", "condition": "NM"},
+                      "KA3": {"set": "Base Set (BS)", "language": "English",
+                              "condition": "NM"}}, f"overrides: {ov2}")
+
         # The hand-made layout, to the hundredth of a point.
         lay = labels.layout(mew)
         check(abs(lay["page"][0] - 144.567) < 0.01 and abs(lay["page"][1] - 70.866) < 0.01,

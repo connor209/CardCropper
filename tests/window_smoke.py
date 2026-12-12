@@ -584,6 +584,24 @@ def cu_tab_checks(work):
         check([r[0] for r in lrows] == ["KU1"] and lrows[0][5] == "NM",
               f"Stream labels did not list the graded card: {lrows}")
         check(lt.make_btn.cget("text") == "Make 1 label", lt.make_btn.cget("text"))
+        # Multi-select and multi-edit: every card picked, one field set on all.
+        lt.ungraded.set(True)
+        lt._fill()
+        lt.select_all()
+        root.update()
+        n = len(lt.tv.get_children())
+        check(n == 3 and len(lt.tv.selection()) == 3, f"select all: {lt.tv.selection()}")
+        check(lt.edit_btn.cget("text") == "Edit 3 labels…", lt.edit_btn.cget("text"))
+        lt.set_field("qty", "2")
+        deadline = _time.time() + 10
+        while _time.time() < deadline and not all(
+                lt.tv.item(i, "values")[6] == "2" for i in lt.tv.get_children()):
+            root.update()
+            _time.sleep(0.05)
+        check(all(lt.tv.item(i, "values")[6] == "2" for i in lt.tv.get_children())
+              and len(lt.tv.selection()) == 3,
+              f"quantity not set on all, or selection lost: "
+              f"{[lt.tv.item(i, 'values') for i in lt.tv.get_children()]}")
         lpage.destroy()
 
         # Grade by eye: keys save and move on; a regrade replaces; undo; crease rule.

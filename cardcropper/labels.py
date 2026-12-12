@@ -265,6 +265,38 @@ def save_overrides(path, overrides):
     os.replace(tmp, path)
 
 
+#: Conditions offered when editing a label (any other text is still accepted).
+CONDITIONS = ("NM", "LP", "MP", "HP", "DMG")
+
+
+def apply_edits(overrides, labs, changes):
+    """
+    Set each field in `changes` ({field: value}) on every label in `labs`, and
+    record it in `overrides` ({sku: {field: value}}) — the multi-edit. Fields
+    not in `changes` are left alone on every label. A condition is upper-cased;
+    a quantity must already be checked with parse_qty. Returns `overrides`.
+    """
+    for lab in labs:
+        mine = overrides.setdefault(lab["sku"], {})
+        for f, val in changes.items():
+            if f not in EDITABLE:
+                continue
+            val = str(val).strip()
+            if f == "condition":
+                val = val.upper()
+            mine[f] = val
+            lab[f] = val
+        if not mine:
+            overrides.pop(lab["sku"], None)
+    return overrides
+
+
+def common(labs, field):
+    """The value every label in `labs` shares for `field`, or None where they differ."""
+    vals = {str(lab.get(field, "")) for lab in labs}
+    return vals.pop() if len(vals) == 1 else None
+
+
 def job_labels(job_path, job=None, grades_path=None, audits_path=None, overrides=None):
     """
     [(label, status)] for every card of a job, in SKU order. `status` is

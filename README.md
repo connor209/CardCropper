@@ -883,8 +883,12 @@ on it.
    **Stream labels** on the Batches page for the selected batch. Each card shows as its label will print,
    with a preview of the selected one.
 3. **Fix what the job data lacks** — a set code, a Chinese card in a Japanese
-   job — by double-clicking the card. Select several to set one field on all
-   of them. Corrections are kept in `labels-<job>.json` beside the job, so
+   job — by double-clicking the card. To change many at once, Ctrl-click or
+   Shift-click them (Ctrl+A or **Select all** for every one), then
+   double-click, Enter or **Edit N labels…**: a field you change is set on all
+   of them, and fields marked *mixed* that you leave blank stay as each label
+   has them. Right-click for quick edits — condition, quantity, undo.
+   Corrections are kept in `labels-<job>.json` beside the job, so
    making the labels again keeps them; **Undo my edits** forgets them.
 4. **Set quantity…** prints that many copies of the selected labels — 100 of a
    card you know is NM, without grading each copy. 0 prints none; up to 2000.
