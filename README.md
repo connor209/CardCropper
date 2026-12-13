@@ -901,6 +901,15 @@ on it.
    to page". Another label size (the boxes beside **Label size**) scales the
    same layout.
 
+**Text cut off at the edge?** Label printers rarely print right to the edge,
+and many feed the label a little to one side. **Layout…** (beside Label size)
+keeps space clear on each side — the label's text and badge are squeezed into
+what is left, shown as a dashed box on the preview — sets the text size (%),
+and nudges everything right/left or up/down. It starts at 1.5 mm clear on the
+left and 1 mm on the right; **Edge to edge** is the hand-made label exactly.
+Kept for every job, and used by `--cli labels` too (`--clear 2` or
+`--clear 2,1,0.5,0.5`, `--text-scale 90`, `--shift 0.5,0`).
+
 Long text is made smaller, down to a floor, then shortened with "…", so it
 never runs off the label. The PDF is written by the app itself in the two
 Helvetica faces every PDF reader has, so nothing is installed; a character

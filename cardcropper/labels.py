@@ -54,6 +54,43 @@ BADGE_DROP = 0.3053
 #: Gap kept between the language line and the badge.
 BADGE_GAP = 3.0
 
+#: Adjustments to the layout, for a printer that cannot print right to the
+#: edge or does not feed the label square: space kept clear on each side
+#: (mm — the label's content is squeezed into what is left), the text's size
+#: (% of the hand-made label's) and a nudge of everything (mm, + is right / up).
+NO_ADJUST = {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0, "text": 100.0,
+             "shift_x": 0.0, "shift_y": 0.0}
+#: What the app starts from: a little clear on the left and right, where label
+#: printers most often clip. Change it on the Stream labels page (Layout…).
+DEFAULT_ADJUST = dict(NO_ADJUST, left=1.5, right=1.0)
+_ADJUST_LIMITS = {"left": (0, 10), "right": (0, 10), "top": (0, 8), "bottom": (0, 8),
+                  "text": (50, 150), "shift_x": (-5, 5), "shift_y": (-5, 5)}
+
+
+def clean_adjust(adjust):
+    """`adjust` with every key present, each a number within its limits."""
+    out = dict(NO_ADJUST)
+    for k, (lo, hi) in _ADJUST_LIMITS.items():
+        try:
+            v = float((adjust or {}).get(k, out[k]))
+        except (TypeError, ValueError):
+            continue
+        out[k] = max(lo, min(hi, v))
+    return out
+
+
+def saved_adjust():
+    """The layout adjustments kept in the app's settings, else DEFAULT_ADJUST."""
+    from . import folders
+    saved = folders.load_settings().get("labels_adjust")
+    return clean_adjust(saved if isinstance(saved, dict) else DEFAULT_ADJUST)
+
+
+def save_adjust(adjust):
+    from . import folders
+    folders.save_settings(labels_adjust=clean_adjust(adjust))
+
+
 FIELDS = ("sku", "name", "set", "number", "finish", "language", "year", "condition", "qty")
 EDITABLE = ("name", "set", "number", "finish", "language", "year", "condition", "qty")
 
@@ -366,15 +403,38 @@ def lines(label):
     return label.get("name", ""), label.get("set", ""), num, lang
 
 
-def layout(label, size=DEFAULT_SIZE):
+def layout(label, size=DEFAULT_SIZE, adjust=None):
     """
     What to draw, in points from the bottom left of a label `size` (mm):
-    {'page': (w, h), 'text': [(x, y, font, size, text, white)], 'badge': (x0, y0, x1, y1, r)}.
-    Everything is the hand-made label's layout, scaled to the label.
+    {'page': (w, h), 'box': (x0, y0, x1, y1), 'text': [(x, y, font, size, text, white)],
+    'badge': (x0, y0, x1, y1, r)}. Everything is the hand-made label's layout,
+    scaled into `box` — the label less the space `adjust` keeps clear — then
+    nudged by its shift. No `adjust` is the hand-made label exactly.
     """
-    w, h = size[0] * PT_PER_MM, size[1] * PT_PER_MM
+    a = clean_adjust(adjust)
+    page_w, page_h = size[0] * PT_PER_MM, size[1] * PT_PER_MM
+    left, right = a["left"] * PT_PER_MM, a["right"] * PT_PER_MM
+    top, bottom = a["top"] * PT_PER_MM, a["bottom"] * PT_PER_MM
+    # Never squeezed to nothing: at least a third of the label is kept.
+    w = max(page_w / 3, page_w - left - right)
+    h = max(page_h / 3, page_h - top - bottom)
+    ox = left + a["shift_x"] * PT_PER_MM
+    oy = bottom + a["shift_y"] * PT_PER_MM
+    lay = _layout_box(label, w, h, a["text"] / 100)
+    lay["text"] = [(x + ox, y + oy, *rest) for x, y, *rest in lay["text"]]
+    if lay["badge"]:
+        x0, y0, x1, y1, r = lay["badge"]
+        lay["badge"] = (x0 + ox, y0 + oy, x1 + ox, y1 + oy, r)
+    lay["page"] = (page_w, page_h)
+    lay["box"] = (ox, oy, ox + w, oy + h)
+    return lay
+
+
+def _layout_box(label, w, h, text_scale=1.0):
+    """The layout in a box `w` x `h` points, from its bottom left."""
     sx, sy = w / _BASE_W, h / _BASE_H
     s = min(sx, sy)
+    ts = s * text_scale             # text sizes: the box's scale, times the text %
     m = MARGIN * sx
     room = w - 2 * m
     name, set_, num, lang = lines(label)
@@ -382,21 +442,21 @@ def layout(label, size=DEFAULT_SIZE):
     for (y, big, small), font, t in ((NAME, "Helvetica-Bold", name), (SET, "Helvetica", set_),
                                      (NUMBER, "Helvetica", num)):
         if t:
-            fs, t = fit(t, font, big * s, small * s, room)
+            fs, t = fit(t, font, big * ts, small * ts, room)
             text.append((m, y * sy, font, fs, t, False))
     bx0, by0, bx1, by1, r, bsize = BADGE
     badge = None
     cond = (label.get("condition") or "").strip()
     if cond:
         badge = (w - (_BASE_W - bx0) * sx, by0 * sy, w - (_BASE_W - bx1) * sx, by1 * sy, r * s)
-        fs, ct = fit(cond, "Helvetica-Bold", bsize * s, 6 * s, (badge[2] - badge[0]) - 3 * s)
+        fs, ct = fit(cond, "Helvetica-Bold", bsize * ts, 6 * s, (badge[2] - badge[0]) - 3 * s)
         cx, cy = (badge[0] + badge[2]) / 2, (badge[1] + badge[3]) / 2
         text.append((cx - width(ct, "Helvetica-Bold", fs) / 2, cy - BADGE_DROP * fs,
                      "Helvetica-Bold", fs, ct, True))
     if lang:
         y, big, small = LANGUAGE
         right = (badge[0] - BADGE_GAP * s) if badge else w - m
-        fs, t = fit(lang, "Helvetica-Bold", big * s, small * s, right - m)
+        fs, t = fit(lang, "Helvetica-Bold", big * ts, small * ts, right - m)
         text.append((m, y * sy, "Helvetica-Bold", fs, t, False))
     return {"page": (w, h), "text": text, "badge": badge}
 
@@ -437,7 +497,7 @@ def _page_stream(lay):
     return "\n".join(ops).encode("latin-1")
 
 
-def pdf_bytes(labels, size=DEFAULT_SIZE):
+def pdf_bytes(labels, size=DEFAULT_SIZE, adjust=None):
     """A PDF with a page per copy of each label (its qty), each page the label's size."""
     labels = expand(labels)
     if not labels:
@@ -451,7 +511,7 @@ def pdf_bytes(labels, size=DEFAULT_SIZE):
     kids = []
     n = 5
     for lab in labels:
-        lay = layout(lab, size)
+        lay = layout(lab, size, adjust)
         w, h = lay["page"]
         stream = _page_stream(lay)
         objs[n + 1] = b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream"
@@ -476,8 +536,8 @@ def pdf_bytes(labels, size=DEFAULT_SIZE):
     return bytes(out)
 
 
-def write_pdf(path, labels, size=DEFAULT_SIZE):
-    data = pdf_bytes(labels, size)
+def write_pdf(path, labels, size=DEFAULT_SIZE, adjust=None):
+    data = pdf_bytes(labels, size, adjust)
     tmp = path + ".part"
     with open(tmp, "wb") as fh:
         fh.write(data)

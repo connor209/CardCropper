@@ -258,7 +258,10 @@ prices on Market. Read-only: changes still go through the change file and the ex
 5. Make labels: one PDF, a page per copy at the label size, beside the job, opened to
    print. Select several cards first to print just those.
 
-Print at 100% / actual size on the label printer, not "fit to page"."""),
+Print at 100% / actual size on the label printer, not "fit to page". Text cut off at an
+edge? Layout… keeps space clear on each side (the label is squeezed into what is left —
+the dashed box on the preview), sets the text size, and nudges everything for a printer
+that feeds a little to one side. It starts at 1.5 mm clear on the left, 1 mm on the right."""),
 
     "pricebatch": dict(
         label="Price batches", icon="£",

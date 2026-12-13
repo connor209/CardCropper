@@ -135,6 +135,31 @@ def main():
         name = lay["text"][0]
         check(name[2:5] == ("Helvetica-Bold", 13.0, "Mew"), name)
 
+        # Layout adjustments: squeezed in from the edges, nothing crosses the
+        # space kept clear; a nudge moves everything by exactly that; none is
+        # the hand-made label; out-of-range values are held to their limits.
+        check(labels.layout(mew, adjust=labels.NO_ADJUST) == dict(labels.layout(mew)),
+              "no adjustment changes nothing")
+        adj = labels.clean_adjust({"left": 3, "right": 2, "top": 1, "bottom": 1})
+        lay2 = labels.layout(dict(mew, set="A really very long set name that will need to "
+                                         "shrink"), adjust=adj)
+        pw = lay2["page"][0]
+        for x, _y, font, fs, t, _white in lay2["text"]:
+            check(x >= 3 * labels.PT_PER_MM - 0.01, f"left clear broken: {t!r} at {x}")
+            check(x + labels.width(t, font, fs) <= pw - 2 * labels.PT_PER_MM + 0.01,
+                  f"right clear broken: {t!r}")
+        check(lay2["badge"][2] <= pw - 2 * labels.PT_PER_MM + 0.01, "badge in the right clear")
+        shifted = labels.layout(mew, adjust=dict(adj, shift_x=1, shift_y=-0.5))
+        plain = labels.layout(mew, adjust=adj)
+        for a_, b_ in zip(shifted["text"], plain["text"]):
+            check(abs(a_[0] - b_[0] - labels.PT_PER_MM) < 1e-6
+                  and abs(a_[1] - b_[1] + 0.5 * labels.PT_PER_MM) < 1e-6, "nudge")
+        small = labels.layout(mew, adjust=dict(adj, text=80))
+        check(abs(small["text"][0][3] - plain["text"][0][3] * 0.8) < 1e-6, "text size %")
+        c = labels.clean_adjust({"left": 99, "text": "x", "shift_x": -40})
+        check(c["left"] == 10 and c["text"] == 100 and c["shift_x"] == -5, f"limits: {c}")
+        check(labels.pdf_bytes([mew], adjust=adj) != labels.pdf_bytes([mew]), "adjust in PDF")
+
         # Long text shrinks, then is cut — never wider than the label.
         long = dict(mew, name="Pokémon Center Lady Very Long Name Supporter Full Art",
                     set="Sword & Shield Brilliant Stars Trainer Gallery and Much More Besides")

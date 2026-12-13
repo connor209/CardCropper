@@ -370,6 +370,12 @@ def labels_cmd(argv):
     ap.add_argument("--grades", help="default: grades-<job>.csv beside the job")
     ap.add_argument("--out", help="default: labels-<job>-<size>.pdf beside the job")
     ap.add_argument("--size", default="51x25", help="label width x height in mm (51x25)")
+    ap.add_argument("--clear", help="mm kept clear on each side, one number or "
+                                    "LEFT,RIGHT,TOP,BOTTOM (default: the Stream labels "
+                                    "page's Layout)")
+    ap.add_argument("--text-scale", dest="text_scale", type=float,
+                    help="text size in %% of the standard label's (default: Layout's)")
+    ap.add_argument("--shift", help="nudge everything X,Y mm (+ right / up)")
     ap.add_argument("--all", action="store_true",
                     help="also label cards not graded, at CardUploader's condition")
     a = ap.parse_args(argv)
@@ -377,6 +383,22 @@ def labels_cmd(argv):
         w, h = (float(v) for v in a.size.lower().split("x"))
     except ValueError:
         ap.error("--size is WIDTHxHEIGHT in mm, e.g. 51x25")
+    adjust = labels.saved_adjust()
+    try:
+        if a.clear:
+            v = [float(x) for x in a.clear.split(",")]
+            v = v * 4 if len(v) == 1 else v
+            if len(v) != 4:
+                raise ValueError
+            adjust.update(left=v[0], right=v[1], top=v[2], bottom=v[3])
+        if a.shift:
+            x, y = (float(t) for t in a.shift.split(","))
+            adjust.update(shift_x=x, shift_y=y)
+    except ValueError:
+        ap.error("--clear is one number or LEFT,RIGHT,TOP,BOTTOM; --shift is X,Y (mm)")
+    if a.text_scale is not None:
+        adjust["text"] = a.text_scale
+    adjust = labels.clean_adjust(adjust)
     job = variants.load_job(a.job)
     items = labels.job_labels(a.job, job, grades_path=a.grades, audits_path=paths()["audits"])
     todo = [lab for lab, st in items
@@ -389,7 +411,7 @@ def labels_cmd(argv):
               "quantity is 0")
         return 1
     out = a.out or labels.pdf_path(a.job, job, (w, h))
-    labels.write_pdf(out, todo, (w, h))
+    labels.write_pdf(out, todo, (w, h), adjust)
     pages = len(labels.expand(todo))
     print(f"{pages} label(s) for {len(todo)} card(s) -> {out}")
     if held:

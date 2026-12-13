@@ -75,6 +75,13 @@ class LabelsTab(ttk.Frame):
         c.pack(side="left")
         ui.tip(c, "Also label cards with no grade yet, at the condition CardUploader has "
                   "for them. HOLD cards never get a label.")
+        self.adjust = labels.saved_adjust()
+        self._layout_win = None
+        b = ttk.Button(opts, text="Layout…", command=self.layout_dialog)
+        b.pack(side="right", padx=(10, 0))
+        ui.tip(b, "Squeeze the label in from its edges, make the text smaller or larger, or "
+                  "nudge everything — for a printer that cuts off the edge or does not feed "
+                  "the label square. Kept for every job.")
         size = folders.load_settings().get("labels_size") or list(labels.DEFAULT_SIZE)
         self.w_var = tk.StringVar(value=f"{float(size[0]):g}")
         self.h_var = tk.StringVar(value=f"{float(size[1]):g}")
@@ -318,6 +325,73 @@ class LabelsTab(ttk.Frame):
             pass
         return labels.DEFAULT_SIZE
 
+    def layout_dialog(self):
+        """Margins, text size and nudge, changed live on the preview and kept."""
+        if self._layout_win is not None and self._layout_win.winfo_exists():
+            self._layout_win.lift()
+            return
+        dlg = self._layout_win = tk.Toplevel(self)
+        dlg.title("Label layout")
+        dlg.transient(self.winfo_toplevel())
+        body = ttk.Frame(dlg, padding=14)
+        body.pack(fill="both", expand=True)
+        rows = (("left", "Keep clear on the left", "mm", 0.5),
+                ("right", "Keep clear on the right", "mm", 0.5),
+                ("top", "Keep clear at the top", "mm", 0.5),
+                ("bottom", "Keep clear at the bottom", "mm", 0.5),
+                ("text", "Text size", "%", 5),
+                ("shift_x", "Nudge right (− left)", "mm", 0.5),
+                ("shift_y", "Nudge up (− down)", "mm", 0.5))
+        vars_ = {}
+
+        def changed(*_):
+            vals = {}
+            for k, v in vars_.items():
+                try:
+                    vals[k] = float(v.get())
+                except ValueError:
+                    return                      # mid-typing: wait for a number
+            self.adjust = labels.clean_adjust(vals)
+            labels.save_adjust(self.adjust)
+            self._preview()
+
+        def load(a):
+            for k, v in vars_.items():
+                v.set(f"{a[k]:g}")
+        for r, (k, text, unit, step) in enumerate(rows):
+            ttk.Label(body, text=text).grid(row=r, column=0, sticky="w", pady=2)
+            lo, hi = labels._ADJUST_LIMITS[k]                 # noqa: SLF001
+            v = tk.StringVar(value=f"{self.adjust[k]:g}")
+            sb = ttk.Spinbox(body, textvariable=v, from_=lo, to=hi, increment=step, width=7,
+                             command=changed)
+            sb.grid(row=r, column=1, sticky="w", padx=(8, 4), pady=2)
+            sb.bind("<KeyRelease>", changed)
+            ttk.Label(body, text=unit, style="Muted.TLabel").grid(row=r, column=2, sticky="w")
+            vars_[k] = v
+        ttk.Label(body, style="Muted.TLabel", wraplength=330, justify="left",
+                  text="The label's text and badge are squeezed into what is left inside "
+                       "the space kept clear — the dashed box on the preview. Text cut off "
+                       "on the left: raise Keep clear on the left. Everything a little off "
+                       "to one side on every label: nudge it.").grid(
+            row=len(rows), column=0, columnspan=3, sticky="w", pady=(8, 0))
+        btns = ttk.Frame(body)
+        btns.grid(row=len(rows) + 1, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        b = ttk.Button(btns, text="Reset", style="Ghost.TButton",
+                       command=lambda: (load(labels.DEFAULT_ADJUST), changed()))
+        b.pack(side="left")
+        ui.tip(b, "Back to the starting layout: 1.5 mm clear on the left, 1 mm on the right.")
+        b = ttk.Button(btns, text="Edge to edge", style="Ghost.TButton",
+                       command=lambda: (load(labels.NO_ADJUST), changed()))
+        b.pack(side="left", padx=(6, 0))
+        ui.tip(b, "Exactly the hand-made label: nothing kept clear, no nudge.")
+        ttk.Button(btns, text="Done", style="Accent.TButton",
+                   command=dlg.destroy).pack(side="right")
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
+        dlg.update_idletasks()
+        top = self.winfo_toplevel()
+        dlg.geometry(f"+{top.winfo_rootx() + max(0, top.winfo_width() - dlg.winfo_width() - 40)}"
+                     f"+{top.winfo_rooty() + 120}")
+
     def _preview(self):
         cv = self.canvas
         cv.delete("all")
@@ -327,7 +401,7 @@ class LabelsTab(ttk.Frame):
             self.note.configure(text="")
             return
         lab, st = sel[0]
-        lay = labels.layout(lab, self.size())
+        lay = labels.layout(lab, self.size(), self.adjust)
         w, h = lay["page"]
         k = min(PREVIEW, (int(cv["width"]) - 8) / w, (int(cv["height"]) - 8) / h)
         ox, oy = 4, 4
@@ -335,6 +409,10 @@ class LabelsTab(ttk.Frame):
         def xy(x, y):
             return ox + x * k, oy + (h - y) * k
         cv.create_rectangle(*xy(0, h), *xy(w, 0), fill="white", outline="#b8bcc4")
+        bx0, by0, bx1, by1 = lay["box"]
+        if (bx0, by0, bx1, by1) != (0, 0, w, h):
+            # Where the content was squeezed into: the space outside it is kept clear.
+            cv.create_rectangle(*xy(bx0, by1), *xy(bx1, by0), outline="#9db4e8", dash=(3, 3))
         if lay["badge"]:
             x0, y0, x1, y1, _ = lay["badge"]
             cv.create_rectangle(*xy(x0, y1), *xy(x1, y0), fill="black", outline="black")
@@ -542,7 +620,7 @@ class LabelsTab(ttk.Frame):
         folders.save_settings(labels_size=list(size))
         path = labels.pdf_path(self.job_path, self.job, size)
         try:
-            labels.write_pdf(path, todo, size)
+            labels.write_pdf(path, todo, size, self.adjust)
             pages = len(labels.expand(todo))
         except OSError as exc:
             messagebox.showerror("Stream labels", f"Could not write {path}: {exc}\n\nIs it "

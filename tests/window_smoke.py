@@ -584,6 +584,14 @@ def cu_tab_checks(work):
         check([r[0] for r in lrows] == ["KU1"] and lrows[0][5] == "NM",
               f"Stream labels did not list the graded card: {lrows}")
         check(lt.make_btn.cget("text") == "Make 1 label", lt.make_btn.cget("text"))
+        # Layout…: a change shows on the preview at once and is kept.
+        lt.tv.selection_set(lt.tv.get_children()[0])
+        lt.layout_dialog()
+        root.update()
+        lt.adjust = dict(lt.adjust, left=4.0)
+        lt._preview()
+        check(lt._layout_win is not None and lt._layout_win.winfo_exists(), "layout dialog")
+        lt._layout_win.destroy()
         # Multi-select and multi-edit: every card picked, one field set on all.
         lt.ungraded.set(True)
         lt._fill()
