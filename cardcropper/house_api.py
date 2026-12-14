@@ -78,8 +78,8 @@ def http_post(path, body):
     return _request("POST", path, body)
 
 
-def http_get(path):
-    return _request("GET", path)
+def http_get(path, timeout=320):
+    return _request("GET", path, timeout=timeout)
 
 
 def price_cards(cards, depth=3, fresh=False, per_call=PER_CALL, post=None, progress=None,

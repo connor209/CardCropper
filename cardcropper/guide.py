@@ -20,7 +20,7 @@ GROUPS = (
     ("1 · Scan", ("folders", "split", "crop")),
     ("2 · Grade", ("condition", "grade", "library")),
     ("3 · List & price", ("carduploader", "pricebatch", "variants", "lookup", "live", "prices",
-                          "terapeak", "batch", "labels")),
+                          "terapeak", "batch", "labels", "livesales")),
 )
 
 PAGES = {
@@ -262,6 +262,36 @@ Print at 100% / actual size on the label printer, not "fit to page". Text cut of
 edge? Layout… keeps space clear on each side (the label is squeezed into what is left —
 the dashed box on the preview), sets the text size, and nudges everything for a printer
 that feeds a little to one side. It starts at 1.5 mm clear on the left, 1 mm on the right."""),
+
+    "livesales": dict(
+        label="Live sales", icon="●",
+        title="Live sales — a slot per buyer, a label per sale",
+        lead="Watches your eBay orders during an eBay Live show: each buyer gets a slot, each sale prints a label saying which.",
+        guide="""\
+Before the first show: choose the label printer (your Zretti) and press Test print. The label
+should fill a 51 × 25 mm label square on. Too big, too small or six inches of feed: tick
+Use the printer's paper setting and try again; sideways: tick Rotate. Margins and nudges are
+the ones set on Stream labels → Layout….
+
+1. Press ▶ Start show when the stream starts (Count sales from: earlier, if it already has).
+   The app asks Comp Finder for your eBay orders every few seconds — Comp Finder holds the
+   eBay connection, so you need to be signed in to it (status bar).
+2. Each new sale prints a label: the slot big on the left, the buyer, the card, and NEW BUYER
+   or REPEAT · 3rd. The box above shows the slot huge — green for a new buyer, orange for a
+   repeat. Stick the label on the card and put it in that slot.
+3. A buyer keeps their slot all show: one eBay username at one delivery address, the same
+   rule as Comp Finder's Pack piles. Slots go A1–A10, B1–B10, C1–C10 (More → Slots per show);
+   a busy show carries on into D1.
+4. The feed down or slow? Type the buyer's username under Type a sale and press Enter. When
+   the eBay order turns up it is matched to that sale, not printed again.
+5. An ordinary eBay sale during the show: select it, Not a stream sale. A sale that drops
+   off eBay's unshipped list shows a red banner — probably cancelled; pull the card.
+6. ■ End show… saves the packing list (slot, buyer, delivery name, cards) and frees every
+   slot. Find buyer tells you anyone's slot meanwhile.
+
+The show is saved after every sale, so closing the app mid-show loses nothing: it opens on
+the same show, ready to resume. More → Big display window… puts the slot in a window of its
+own, for a second screen."""),
 
     "pricebatch": dict(
         label="Price batches", icon="£",

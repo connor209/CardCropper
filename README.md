@@ -175,7 +175,7 @@ straight to a card's sold prices or catalogue entry.
 |---|---|
 | **1 · Scan** | **Scan folders** (the day's empty folders), **Split into stacks** (one long scanning run filed into stack folders), **Crop cards** |
 | **2 · Grade** | **Condition a CSV** (rank an export by wear, and grade it beside the ranking), **Grade** (card by card, panel by panel), **Grade library** (every hand grade, and the golden sets) |
-| **3 · List & price** | **Variants**, **Card lookup** (catalogue, printings, scan matching), **Market** (eBay sold listings), **Batch & price**, **Stream labels** (a label per card for a live stream) |
+| **3 · List & price** | **Variants**, **Card lookup** (catalogue, printings, scan matching), **Market** (eBay sold listings), **Batch & price**, **Stream labels** (a label per card for a live stream), **Live sales** (a slot per buyer and a label per sale, during an eBay Live show) |
 
 **Today** (on Home) lists what is waiting, each line a button to the page it
 is done on: batches by their next step, Terapeak checks, NM cards priced £15+
@@ -920,6 +920,69 @@ letter or "?", and the list marks that label "can't print all".
 CardCropper.exe --cli labels "D:\Batches\KA\job-KA.json"
 CardCropper.exe --cli labels job-KA.json --all --size 51x25 --out stream.pdf
 ```
+
+### 7. Live sales (the Live sales page)
+
+During an eBay Live show: each buyer gets a **slot**, and each sale prints a
+small label saying which slot the card goes in. A buyer who buys again gets a
+label for the slot they already have, marked **REPEAT · 3rd**.
+
+```
+eBay ──▶ Comp Finder (your eBay connection, /api/ebay/orders/pending)
+             ▲ every few seconds, signed in as you
+             │
+        CardCropper · Live sales ──▶ label on the Zretti ──▶ card into slot B4
+```
+
+eBay creates the order the moment the hammer falls, and Comp Finder already
+reads unshipped orders for its Pack page with the eBay connection it holds,
+so nothing new is set up: be signed in to Comp Finder (status bar) and it
+works. Each answer takes a few seconds (it is the same read the pull sheet
+makes), so a label prints roughly 5–15 seconds after a sale.
+
+**Before the first show.** Choose the label printer and press **Test print**.
+The label prints straight to the printer, with no print box. It asks the
+printer for a 51 × 25 mm page; if the test comes out the wrong size or feeds a
+whole shipping label, tick **Use the printer's paper setting** (and set the
+printer to 51 × 25 in its own settings); if it comes out sideways, tick
+**Rotate**. Margins and nudges are the ones from Stream labels → **Layout…**.
+
+**During the show.**
+
+1. **▶ Start show** when the stream starts. Orders from before that are not
+   stream sales and are left alone — **Count sales from** goes back up to two
+   hours if you started late.
+2. Each sale prints: the slot big on the left, the buyer, the card, and
+   **NEW BUYER** or **REPEAT · 3rd**. The page shows the slot huge — green for
+   a new buyer, orange for a repeat — with a different sound for each.
+   **More → Big display window…** puts it in a window of its own for a second
+   screen.
+3. **Slots** run A1–A10, B1–B10, C1–C10 (30; **More → Slots per show…**
+   changes it between shows). A busy show carries on into D1 and says so; a
+   buyer is never refused a slot.
+4. **A buyer is one eBay username at one delivery address** — the same rule
+   as Comp Finder's Pack piles, so the slots match the piles Pack deals. A
+   buyer sending to two addresses is two parcels, so two slots. An order with
+   no username gets a slot of its own rather than a guess.
+5. **The feed down?** Type the buyer's username under **Type a sale** and
+   press Enter: the label prints with their slot. When the eBay order arrives
+   it is matched to that typed sale and not printed again.
+6. **An ordinary eBay sale during the show** (a listing that sold online):
+   select it, **Not a stream sale**. If that empties the slot, it goes to the
+   next new buyer. **Put back** undoes it.
+7. **A red banner** means a sale has dropped off eBay's unshipped list without
+   its postage label being printed — most likely cancelled. Pull the card from
+   the slot named.
+8. **■ End show…** saves the packing list (`show-<date>-packing.csv`: slot,
+   buyer, delivery name, city, cards) and frees every slot. **Find buyer**
+   tells you anyone's slot at any time; **More → Packing list…** saves it
+   mid-show.
+
+The show is saved to `live-sales/show-<date>.json` in the settings folder
+after every sale, before the label prints, so a crash or a closed window
+loses nothing: the page opens on the same show, ready to **Resume watching**.
+A label that did not print is marked ✗ in the list; **Reprint** (or
+double-click) prints it again.
 
 ### Two computers: who has which job
 

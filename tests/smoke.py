@@ -1521,6 +1521,7 @@ def main():
         import cardcropper.live_overlay          # noqa: F401
         import cardcropper.shell                 # noqa: F401
         import cardcropper.labels_tab            # noqa: F401
+        import cardcropper.live_sales_tab        # noqa: F401
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -1540,6 +1541,8 @@ def main():
     labels_smoke.main()
     from tests import live_smoke
     live_smoke.main()
+    from tests import live_sales_smoke
+    live_sales_smoke.main()
     from tests import window_smoke
     window_smoke.main()
 

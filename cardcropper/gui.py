@@ -945,6 +945,13 @@ def main():
     from .labels_tab import LabelsTab
     sh_.add_page("labels", lambda m: LabelsTab(m, actions={"jobs": open_jobs}))
 
+    # Live sales: during an eBay Live show, a slot per buyer and a label per sale.
+    try:
+        from .live_sales_tab import LiveSalesTab
+        sh_.add_page("livesales", LiveSalesTab)
+    except Exception:                                       # noqa: BLE001
+        traceback.print_exc()
+
     def to_pricebatch(b):
         sh_.show("pricebatch")
         page = sh_.objects.get("pricebatch")

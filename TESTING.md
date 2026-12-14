@@ -61,6 +61,22 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Set quantity… 100 on an ungraded card after Edit label… → Condition NM: it shows "set by hand", the button counts 100 more, the PDF has 100 pages of it.
 - [ ] The PDF prints at actual size on the label printer, one label per page, nothing cut off.
 
+## 3d. Live sales
+- [ ] Label printer lists the Zretti and picks it; **Test print** prints one
+      label, the right size, nothing cut off (else try the paper / Rotate ticks).
+- [ ] Signed in to Comp Finder: **▶ Start show** says "Watching eBay · checked
+      Ns ago" and the seconds count up.
+- [ ] A real stream sale prints within ~15 s: slot, buyer, card, NEW BUYER.
+- [ ] The same buyer again: same slot, REPEAT · 2nd, orange, different sound.
+- [ ] An ordinary (non-stream) order during the show → **Not a stream sale**
+      frees its slot.
+- [ ] **Type a sale** prints at once; the eBay order for it later does NOT print a
+      second label (Label column: "matched typed #…").
+- [ ] Close CardCropper mid-show and reopen: same show, **Resume watching**, no
+      labels printed twice.
+- [ ] **■ End show…** writes the packing list; the slots are empty again.
+- [ ] How long from hammer to label? (Note it — it decides the check interval.)
+
 ## 4. Condition a CSV
 - [ ] Prepare a real export; ranking looks sensible (worst first).
 - [ ] Grade in the side panel with keys 1-6 and Enter; the review sheet updates.
