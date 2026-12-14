@@ -58,6 +58,11 @@ DEFAULT_INTERVAL = 5
 SINCE_CHOICES = (("Now", 0), ("15 min ago", 15), ("30 min ago", 30), ("1 hour ago", 60),
                  ("2 hours ago", 120))
 
+#: A rehearsal replays the unshipped orders of this many days as if they
+#: were selling now, one every REHEARSAL_GAP seconds.
+REHEARSAL_DAYS = 3
+REHEARSAL_GAP = 3
+
 #: The label everything is laid out for, in mm — the Stream labels size.
 LABEL_SIZE = (51.0, 25.0)
 
@@ -148,8 +153,9 @@ class Show:
     """
 
     def __init__(self, path, started=None, since=None, rows=DEFAULT_ROWS,
-                 per_row=DEFAULT_PER_ROW):
+                 per_row=DEFAULT_PER_ROW, rehearsal=False):
         self.path = path
+        self.rehearsal = bool(rehearsal)
         # Whole seconds: the file keeps whole seconds, and a sale in the same
         # second as Start must not fall before it.
         self.started = (started or now_utc()).replace(microsecond=0)
@@ -164,18 +170,23 @@ class Show:
 
     @classmethod
     def new(cls, folder, since_minutes=0, rows=DEFAULT_ROWS, per_row=DEFAULT_PER_ROW,
-            started=None):
+            started=None, rehearsal=False):
+        """A new show. A rehearsal is filed as rehearsal-…, so it is never
+        offered to resume as a show, and counts sales from REHEARSAL_DAYS back."""
         started = started or now_utc()
         os.makedirs(folder, exist_ok=True)
         stamp = started.astimezone().strftime("%Y-%m-%d-%H%M")
-        path = os.path.join(folder, f"show-{stamp}.json")
+        kind = "rehearsal" if rehearsal else "show"
+        path = os.path.join(folder, f"{kind}-{stamp}.json")
         n = 2
         while os.path.exists(path):
-            path = os.path.join(folder, f"show-{stamp}-{n}.json")
+            path = os.path.join(folder, f"{kind}-{stamp}-{n}.json")
             n += 1
+        if rehearsal:
+            since_minutes = REHEARSAL_DAYS * 24 * 60
         show = cls(path, started=started,
                    since=started - _dt.timedelta(minutes=since_minutes),
-                   rows=rows, per_row=per_row)
+                   rows=rows, per_row=per_row, rehearsal=rehearsal)
         show.save()
         return show
 
@@ -186,7 +197,8 @@ class Show:
         show = cls(path, started=parse_time(data.get("started")),
                    since=parse_time(data.get("since")),
                    rows=data.get("rows") or DEFAULT_ROWS,
-                   per_row=data.get("per_row") or DEFAULT_PER_ROW)
+                   per_row=data.get("per_row") or DEFAULT_PER_ROW,
+                   rehearsal=data.get("rehearsal", False))
         show.ended = parse_time(data.get("ended"))
         show.slots = dict(data.get("slots") or {})
         show.sales = list(data.get("sales") or [])
@@ -195,7 +207,7 @@ class Show:
     def to_json(self):
         return {"version": FILE_VERSION, "started": iso(self.started), "since": iso(self.since),
                 "ended": iso(self.ended) if self.ended else None,
-                "rows": self.rows, "per_row": self.per_row,
+                "rows": self.rows, "per_row": self.per_row, "rehearsal": self.rehearsal,
                 "slots": self.slots, "sales": self.sales}
 
     def save(self):
@@ -272,6 +284,8 @@ class Show:
                 "sku": line.get("sku") or "", "quantity": int(line.get("quantity") or 1),
                 "at": iso(now_utc()), "orderDate": line.get("orderDate") or "",
                 "source": source, "nth": nth, "printed": False}
+        if self.rehearsal:
+            sale["rehearsal"] = True
         if source == "ebay":
             sale["lineItemId"] = str(line.get("lineItemId") or "")
             sale["orderId"] = str(line.get("orderId") or "")
@@ -536,6 +550,9 @@ def tag_parts(sale):
     ×2, the sale's number, its time."""
     nth = int(sale.get("nth") or 1)
     parts = [f"REPEAT · {ordinal(nth)}" if nth > 1 else "NEW BUYER"]
+    if sale.get("rehearsal"):
+        # Kept before the number and time, so it is the last thing cut.
+        parts.append("TEST")
     if int(sale.get("quantity") or 1) > 1:
         parts.append(f"×{sale['quantity']}")
     if sale.get("n"):

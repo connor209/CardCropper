@@ -53,6 +53,9 @@ class LiveSalesTab(ttk.Frame):
         self.last_error = ""
         self.alerts = []                # sales gone from eBay, newest last
         self.big = None                 # the pop-out display, when open
+        self.drip = []                  # rehearsal sales waiting their turn
+        self.drip_print = True          # a rehearsal prints its labels
+        self._drip_id = None
         self.preview_img = None
         self._dpi = {}
 
@@ -104,28 +107,37 @@ class LiveSalesTab(ttk.Frame):
     def _build_show_bar(self):
         bar = ttk.Frame(self)
         bar.grid(row=1, column=0, sticky="ew", pady=(8, 0))
-        self.start_btn = ttk.Button(bar, text="▶ Start show", style="Accent.TButton",
+        top = ttk.Frame(bar)
+        top.pack(fill="x")
+        self.start_btn = ttk.Button(top, text="▶ Start show", style="Accent.TButton",
                                     command=self.start)
         self.start_btn.pack(side="left")
         ui.tip(self.start_btn, "Start watching your eBay orders. Every new sale gets its "
                                "buyer's slot and a label.")
-        ttk.Label(bar, text="Count sales from").pack(side="left", padx=(10, 4))
+        self.rehearse_btn = ttk.Button(top, text="Rehearsal…", command=self.rehearse)
+        self.rehearse_btn.pack(side="left", padx=(6, 0))
+        ui.tip(self.rehearse_btn, f"A practice show on your real orders: every unshipped order "
+                                  f"from the last {live_sales.REHEARSAL_DAYS} days comes in as "
+                                  f"if it sold now, one every {live_sales.REHEARSAL_GAP} "
+                                  f"seconds — slots, repeats, labels (marked TEST) and the "
+                                  f"packing list, end to end. Nothing on eBay is changed.")
+        ttk.Label(top, text="Count sales from").pack(side="left", padx=(10, 4))
         self.since_var = tk.StringVar(value=live_sales.SINCE_CHOICES[0][0])
-        self.since_box = ttk.Combobox(bar, textvariable=self.since_var, state="readonly",
+        self.since_box = ttk.Combobox(top, textvariable=self.since_var, state="readonly",
                                       width=12, values=[c[0] for c in live_sales.SINCE_CHOICES])
         self.since_box.pack(side="left")
         ui.tip(self.since_box, "Sales from before this are left alone — normal eBay orders "
                                "waiting to be posted are not stream sales. Pick earlier if "
                                "the stream started before you pressed Start.")
-        self.stop_btn = ttk.Button(bar, text="■ End show…", command=self.end, state="disabled")
+        self.stop_btn = ttk.Button(top, text="■ End show…", command=self.end, state="disabled")
         self.stop_btn.pack(side="left", padx=(10, 0))
         ui.tip(self.stop_btn, "Stop watching, save the packing list, and free every slot for "
                               "the next show.")
-        self.pause_btn = ttk.Button(bar, text="Pause", style="Ghost.TButton",
+        self.pause_btn = ttk.Button(top, text="Pause", style="Ghost.TButton",
                                     command=self.pause, state="disabled")
         self.pause_btn.pack(side="left", padx=(6, 0))
         ui.tip(self.pause_btn, "Stop watching for now; the show and its slots are kept.")
-        ui.more_menu(bar, [
+        ui.more_menu(top, [
             ("Big display window…", self.open_big),
             ("Packing list…", self.packing_list),
             ("Open the shows folder", self.open_folder),
@@ -133,7 +145,7 @@ class LiveSalesTab(ttk.Frame):
             ("Check every… seconds", self.set_interval),
         ]).pack(side="right")
         self.status = ttk.Label(bar, text="", style="Muted.TLabel")
-        self.status.pack(side="left", padx=(14, 0))
+        self.status.pack(side="top", anchor="w", pady=(6, 0))
 
     def _build_middle(self):
         mid = ttk.Frame(self)
@@ -291,8 +303,44 @@ class LiveSalesTab(ttk.Frame):
             self.start_btn.configure(text="▶ Resume watching")
             self.stop_btn.configure(state="normal")
 
-    def start(self):
-        if not self.printer_var.get():
+    def rehearse(self):
+        if self.show is not None:
+            messagebox.showinfo("Rehearsal", "End the show that is open first.", parent=self)
+            return
+        ans = messagebox.askyesnocancel(
+            "Rehearsal",
+            f"Every unshipped order from the last {live_sales.REHEARSAL_DAYS} days comes in "
+            f"as if it had just sold, one every {live_sales.REHEARSAL_GAP} seconds: slots, "
+            f"repeat buyers and the packing list, exactly as in a show. Nothing on eBay "
+            f"changes, and new orders that arrive meanwhile join in.\n\n"
+            f"Print a label for each? (They say TEST.)\n\n"
+            f"Yes — print them.   No — on screen only.", parent=self)
+        if ans is None:
+            return
+        self.drip_print = bool(ans)
+        rows, per = self._rows()
+        self.show = live_sales.Show.new(live_sales.shows_folder(), rows=rows, per_row=per,
+                                        rehearsal=True)
+        self.start(rehearsal=True)
+
+    def _drip_next(self):
+        self._drip_id = None
+        if not self.drip or self.show is None:
+            return
+        sale = self.drip.pop(0)
+        if self.drip_print:
+            self._queue_print(sale)
+        else:
+            sale["screen_only"] = True
+            self.show.save()
+        self._set_big(sale)
+        _sound(int(sale.get("nth") or 1) > 1)
+        self._refresh_all()
+        self._drip_id = (self.after(live_sales.REHEARSAL_GAP * 1000, self._drip_next)
+                         if self.drip else None)
+
+    def start(self, rehearsal=False):
+        if not self.printer_var.get() and not (rehearsal and not self.drip_print):
             if not messagebox.askyesno("Live sales", "No label printer is chosen, so nothing "
                                        "will print. Start anyway?", parent=self):
                 return
@@ -307,6 +355,7 @@ class LiveSalesTab(ttk.Frame):
             self.worker.start()
         self.start_btn.configure(state="disabled", text="▶ Start show")
         self.since_box.configure(state="disabled")
+        self.rehearse_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
         self.pause_btn.configure(state="normal")
         self._set_big(None)
@@ -322,13 +371,18 @@ class LiveSalesTab(ttk.Frame):
         if self.show is None:
             return
         waiting = [s for s in self.show.sales if not s.get("printed") and not s.get("ignored")]
-        msg = "End the show? Every slot is freed for the next one, and the packing list " \
-              "is saved."
+        what = "rehearsal" if self.show.rehearsal else "show"
+        msg = f"End the {what}? Every slot is freed for the next one, and the packing " \
+              f"list is saved."
         if waiting:
             msg += f"\n\n{len(waiting)} label(s) have not printed."
-        if not messagebox.askyesno("End show", msg, parent=self):
+        if not messagebox.askyesno(f"End {what}", msg, parent=self):
             return
         self.watching.clear()
+        self.drip.clear()
+        if self._drip_id:
+            self.after_cancel(self._drip_id)
+            self._drip_id = None
         self.show.end()
         path = os.path.splitext(self.show.path)[0] + "-packing.csv"
         try:
@@ -341,12 +395,13 @@ class LiveSalesTab(ttk.Frame):
         self._dismiss_alert()
         self.start_btn.configure(state="normal", text="▶ Start show")
         self.since_box.configure(state="readonly")
+        self.rehearse_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
         self.pause_btn.configure(state="disabled")
         self._set_big(None)
         self._refresh_all()
         if path:
-            self.status.configure(text=f"Show ended. Packing list: {path}")
+            self.status.configure(text=f"{what.capitalize()} ended. Packing list: {path}")
 
     # ------------------------------------------------------------ threads
 
@@ -402,6 +457,13 @@ class LiveSalesTab(ttk.Frame):
                 return
             self.last_ok, self.last_error = time.time(), ""
             new, gone = self.show.take_lines(lines, labelled_ok)
+            if self.show.rehearsal:
+                # One at a time, as a show would bring them.
+                idle = not self.drip
+                self.drip.extend(new)
+                if idle and self.drip:
+                    self._drip_next()
+                new = []
             for sale in new:
                 self._queue_print(sale)
             if new:
@@ -446,7 +508,13 @@ class LiveSalesTab(ttk.Frame):
             buyers = len(self.show.slots)
             sales = sum(1 for s in self.show.sales if not s.get("ignored")
                         and not s.get("matched"))
-            if self.last_error:
+            if self.show.rehearsal:
+                sales -= len(self.drip)
+                left = f" · {len(self.drip)} to come" if self.drip else ""
+                text = f"REHEARSAL · {sales} sales · {buyers} buyers{left}"
+                if self.last_error:
+                    text += f" · ⚠ {self.last_error}"
+            elif self.last_error:
                 text = f"⚠ {self.last_error} — still trying. Type sales in below meanwhile."
             elif self.last_ok:
                 ago = int(time.time() - self.last_ok)
@@ -639,6 +707,8 @@ class LiveSalesTab(ttk.Frame):
             state = f"matched typed #{s['matchedTyped']}"
         elif s.get("print_error"):
             state = "✗ not printed"
+        elif s.get("screen_only") and not s.get("printed"):
+            state = "on screen only"
         elif s.get("printed"):
             state = "✓ printed"
         else:
@@ -650,6 +720,8 @@ class LiveSalesTab(ttk.Frame):
             title = f"×{s['quantity']}  {title}"
         if s.get("source") == "typed":
             title = "(typed) " + title
+        if s.get("rehearsal"):
+            title = "TEST · " + title
         return (s["n"], when.astimezone().strftime("%H:%M:%S") if when else "", s["slot"],
                 s.get("buyer") or "", "new" if nth == 1 else live_sales.ordinal(nth),
                 title, state)
@@ -681,7 +753,10 @@ class LiveSalesTab(ttk.Frame):
         sel = set(self.tv.selection())
         self.tv.delete(*self.tv.get_children())
         if self.show is not None:
+            waiting = {s["n"] for s in self.drip}
             for s in reversed(self.show.sales):
+                if s["n"] in waiting:
+                    continue
                 iid = str(s["n"])
                 self.tv.insert("", "end", iid=iid, values=self._row_values(s),
                                tags=self._row_tags(s))

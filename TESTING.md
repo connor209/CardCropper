@@ -64,6 +64,10 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 ## 3d. Live sales
 - [ ] Label printer lists the Zretti and picks it; **Test print** prints one
       label, the right size, nothing cut off (else try the paper / Rotate ticks).
+- [ ] **Rehearsal…** → Yes: your unshipped orders come in one every 3 s, each
+      label says TEST, a buyer with two orders gets REPEAT on the second, End
+      rehearsal writes a packing list that matches the Pack page's piles.
+- [ ] Typed sales with no eBay: bob, amy, bob → A1, A2, A1 REPEAT · 2nd.
 - [ ] Signed in to Comp Finder: **▶ Start show** says "Watching eBay · checked
       Ns ago" and the seconds count up.
 - [ ] A real stream sale prints within ~15 s: slot, buyer, card, NEW BUYER.

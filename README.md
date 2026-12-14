@@ -947,6 +947,17 @@ whole shipping label, tick **Use the printer's paper setting** (and set the
 printer to 51 × 25 in its own settings); if it comes out sideways, tick
 **Rotate**. Margins and nudges are the ones from Stream labels → **Layout…**.
 
+**Rehearse it.** **Rehearsal…** is a practice show on your real orders:
+every unshipped order from the last three days comes in as if it had just
+sold, one every three seconds, through the same path a show uses — Comp
+Finder, slots, repeat buyers, labels and the packing list. Labels say
+**TEST** (or choose on screen only, to save labels). Nothing on eBay changes,
+and a rehearsal is filed as `rehearsal-<date>.json` so it is never resumed as
+a show. To test the slots with no eBay at all, start a show and type a few
+sales — `bob`, `amy`, `bob` should give A1, A2, A1 REPEAT · 2nd. The one
+thing only a real show measures is how long eBay Live takes from hammer to
+order.
+
 **During the show.**
 
 1. **▶ Start show** when the stream starts. Orders from before that are not

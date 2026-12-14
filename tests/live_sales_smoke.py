@@ -182,6 +182,27 @@ def show_checks(work):
     check(lines == [] and ok is False, "labelledError not passed on")
 
 
+def rehearsal_checks(work):
+    """A rehearsal: three days of orders, its own file, TEST on every label."""
+    show = live_sales.Show.new(work, started=T0, rehearsal=True)
+    check(os.path.basename(show.path).startswith("rehearsal-"), show.path)
+    new, _ = show.take_lines([line(1, "old", minutes=-2 * 24 * 60), line(2, "older",
+                                                                           minutes=-4 * 24 * 60),
+                              line(3, "old")])
+    check([s["buyer"] for s in new] == ["old", "old"] and new[1]["nth"] == 2,
+          f"a rehearsal takes the last three days: {new}")
+    check(all(s.get("rehearsal") for s in new), "rehearsal sales not marked")
+    check("TEST" in live_sales.label_lines(new[0])[3], "a rehearsal label does not say TEST")
+    check(live_sales.open_show(work) is None, "a rehearsal was offered to resume as a show")
+    again = live_sales.Show.load(show.path)
+    check(again.rehearsal, "a reloaded rehearsal forgot it was one")
+    real = live_sales.Show.new(work, started=T0)
+    n, _ = real.take_lines([line(1, "old", minutes=-2 * 24 * 60)])
+    check(not n, "a real show took a two-day-old order")
+    real.end()
+    show.end()
+
+
 def label_checks():
     sale = {"n": 7, "slot": "B4", "buyer": "a_very_long_username_indeed_yes", "nth": 3,
             "quantity": 2, "at": live_sales.iso(T0),
@@ -285,6 +306,38 @@ def window_checks(work):
         tab._tick()
         check("Not signed in" in tab.status.cget("text"), "a refusal was not shown")
         tab.watching.clear()
+        tab.show.end()
+        tab.show = None
+
+        # A rehearsal: sales come one at a time, the rest wait their turn.
+        from tkinter import messagebox
+        asked = messagebox.askyesnocancel
+        messagebox.askyesnocancel = lambda *a, **k: False      # on screen only
+        try:
+            tab.rehearse()
+        finally:
+            messagebox.askyesnocancel = asked
+        check(tab.show is not None and tab.show.rehearsal, "rehearsal did not start")
+        tab.watching.clear()                                   # no network in the test
+        tab._handle(("answer", {"ok": True, "lines": [
+            line(30, "x", minutes=-60 * 24), line(31, "y", minutes=-60), line(32, "x",
+                                                                            minutes=-30)]}))
+        shown = len(tab.tv.get_children())
+        check(shown == 1 and len(tab.drip) == 2, f"rehearsal did not drip: {shown} {tab.drip}")
+        check("on screen only" in tab.tv.item(tab.tv.get_children()[0], "values")[-1],
+              "a screen-only rehearsal claimed to print")
+        tab._drip_next()
+        tab._drip_next()
+        check(len(tab.tv.get_children()) == 3 and not tab.drip, "rehearsal did not finish")
+        check("REPEAT" in tab.big_tag.cget("text"), "x's second order was not a repeat")
+        asked2 = messagebox.askyesno
+        messagebox.askyesno = lambda *a, **k: True
+        try:
+            tab.end()
+        finally:
+            messagebox.askyesno = asked2
+        check(tab.show is None and str(tab.rehearse_btn.cget("state")) == "normal",
+              "ending a rehearsal")
         root.update_idletasks()
     finally:
         label_printer.print_image, label_printer.dpi_of = real
@@ -296,6 +349,7 @@ def main():
     try:
         slot_checks()
         show_checks(work)
+        rehearsal_checks(os.path.join(work, "reh"))
         label_checks()
         window_checks(os.path.join(work, "win"))
     finally:

@@ -273,6 +273,11 @@ should fill a 51 × 25 mm label square on. Too big, too small or six inches of f
 Use the printer's paper setting and try again; sideways: tick Rotate. Margins and nudges are
 the ones set on Stream labels → Layout….
 
+Then Rehearsal…: a practice show on your real orders. Every unshipped order from the last
+three days comes in as if it had just sold, one every three seconds — slots, repeat buyers,
+labels (marked TEST, or on screen only) and the packing list. Nothing on eBay changes.
+Typing a few sales (step 4) tests the slots with no eBay at all.
+
 1. Press ▶ Start show when the stream starts (Count sales from: earlier, if it already has).
    The app asks Comp Finder for your eBay orders every few seconds — Comp Finder holds the
    eBay connection, so you need to be signed in to it (status bar).
