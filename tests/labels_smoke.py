@@ -88,6 +88,16 @@ def main():
         check(by["KA5"][0]["set"] == "Primordial Martial Arts B (CS3bC)", "code not doubled")
         check(by["KA5"][0]["name"] == "Gardevoir", f"name off the title: {by['KA5'][0]}")
 
+        # LP/MP: the page's switch relabels LP and MP only, and the badge
+        # prints the whole of "LP/MP" (smaller, never cut to an ellipsis).
+        merged = {lab["sku"]: lab["condition"] for lab, _ in
+                  labels.merge_lp_mp(labels.job_labels(path, audits_path=audits))}
+        check(merged["KA2"] == "LP/MP" and merged["KA3"] == "LP/MP"
+              and merged["KA10"] == "NM" and merged["KA5"] == "", f"LP/MP merge: {merged}")
+        check("LP/MP" in labels.CONDITIONS, "LP/MP offered in the condition menu")
+        badge = [t for t in labels.layout(dict(by["KA2"][0], condition="LP/MP"))["text"] if t[5]]
+        check(badge and badge[0][4] == "LP/MP", f"LP/MP badge text: {badge}")
+
         # A correction is kept per job and survives a fresh read.
         ov = labels.overrides_path(path, job())
         labels.save_overrides(ov, {"KA2": {"language": "Chinese", "bogus": "x"}})

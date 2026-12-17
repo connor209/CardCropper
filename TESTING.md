@@ -56,6 +56,8 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 ## 3c. Stream labels
 - [ ] Pick a graded job: every graded card is listed; HOLD cards say so; the preview looks like the labels you print now.
 - [ ] Vintage NM shows LP; Include cards not graded adds the rest, marked.
+- [ ] Tick Print LP and MP as LP/MP: LP and MP cards show LP/MP, NM stays NM; the badge fits on the printed label. Untick: back to LP and MP.
+- [ ] Right-click one card → Condition → LP/MP: just that card shows LP/MP, and Undo my edits puts it back.
 - [ ] Double-click a card, fix the language or set code; Make labels again — the fix is still there.
 - [ ] Select a few cards → Make N labels (selected) prints only those.
 - [ ] Set quantity… 100 on an ungraded card after Edit label… → Condition NM: it shows "set by hand", the button counts 100 more, the PDF has 100 pages of it.

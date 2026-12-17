@@ -900,6 +900,11 @@ on it.
    it, a page per copy. With several cards selected, only those. Print at actual size, not "fit
    to page". Another label size (the boxes beside **Label size**) scales the
    same layout.
+6. **LP/MP for a stream.** Tick **Print LP and MP as LP/MP** and every LP and
+   MP card's badge reads LP/MP; NM, HP and DMG are left alone. Only the labels
+   change: the grades and the listings stay LP or MP. The tick is kept for
+   every job. For just some cards, right-click → **Condition → LP/MP**, or
+   pick LP/MP under Condition in **Edit label…**.
 
 **Text cut off at the edge?** Label printers rarely print right to the edge,
 and many feed the label a little to one side. **Layout…** (beside Label size)

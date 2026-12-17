@@ -75,6 +75,14 @@ class LabelsTab(ttk.Frame):
         c.pack(side="left")
         ui.tip(c, "Also label cards with no grade yet, at the condition CardUploader has "
                   "for them. HOLD cards never get a label.")
+        self.lp_mp = tk.BooleanVar(value=bool(folders.load_settings().get("labels_lp_mp")))
+        c = ttk.Checkbutton(opts, text="Print LP and MP as LP/MP", variable=self.lp_mp,
+                            command=self._lp_mp_changed)
+        c.pack(side="left", padx=(14, 0))
+        ui.tip(c, "For a stream sold as \"LP or MP\": every LP and MP card's badge reads "
+                  "LP/MP. Only the labels change; the grades and listings stay LP or MP. "
+                  "Kept for every job. To do it for just some cards, right-click → "
+                  "Condition → LP/MP.")
         self.adjust = labels.saved_adjust()
         self._layout_win = None
         b = ttk.Button(opts, text="Layout…", command=self.layout_dialog)
@@ -204,14 +212,24 @@ class LabelsTab(ttk.Frame):
         if here and self.job_box.current() != here[0]:
             self.job_box.current(here[0])
 
+        lp_mp = self.lp_mp.get()
+
         def run():
             try:
                 from . import variants
                 job = variants.load_job(path)
-                self.events.put(("job", (path, job, labels.job_labels(path, job))))
+                items = labels.job_labels(path, job)
+                if lp_mp:
+                    labels.merge_lp_mp(items)
+                self.events.put(("job", (path, job, items)))
             except Exception as exc:                          # noqa: BLE001
                 self.events.put(("err", exc))
         threading.Thread(target=run, daemon=True).start()
+
+    def _lp_mp_changed(self):
+        folders.save_settings(labels_lp_mp=bool(self.lp_mp.get()))
+        if self.job_path:
+            self.load(self.job_path)
 
     def _poll(self):
         try:
