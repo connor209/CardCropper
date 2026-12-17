@@ -302,8 +302,25 @@ def save_overrides(path, overrides):
     os.replace(tmp, path)
 
 
+#: The badge for a card sold on stream as "LP or MP": the buyer is told it is
+#: somewhere in that band rather than which of the two, so one call covers both.
+LP_MP = "LP/MP"
+
 #: Conditions offered when editing a label (any other text is still accepted).
-CONDITIONS = ("NM", "LP", "MP", "HP", "DMG")
+CONDITIONS = ("NM", "LP", "MP", LP_MP, "HP", "DMG")
+
+
+def merge_lp_mp(items):
+    """
+    Every LP and MP label in `items` ([(label, status)]) relabelled LP/MP, in
+    place — the Stream labels page's "Print LP and MP as LP/MP". Only the label
+    changes: the grade behind it, and what the listing says, stay LP or MP.
+    Returns `items`.
+    """
+    for lab, _ in items:
+        if (lab.get("condition") or "").strip().upper() in ("LP", "MP"):
+            lab["condition"] = LP_MP
+    return items
 
 
 def apply_edits(overrides, labs, changes):

@@ -257,6 +257,10 @@ prices on Market. Read-only: changes still go through the change file and the ex
    (Edit label…); one set by hand prints without ticking Include cards not graded.
 5. Make labels: one PDF, a page per copy at the label size, beside the job, opened to
    print. Select several cards first to print just those.
+6. LP/MP: for a stream sold as "LP or MP", tick Print LP and MP as LP/MP and every LP
+   and MP badge reads LP/MP (NM, HP and DMG are left alone). Only the labels change: the
+   grades and the listings stay LP or MP. For just some cards, right-click → Condition →
+   LP/MP instead.
 
 Print at 100% / actual size on the label printer, not "fit to page". Text cut off at an
 edge? Layout… keeps space clear on each side (the label is squeezed into what is left —
