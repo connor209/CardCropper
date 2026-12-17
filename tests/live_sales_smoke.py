@@ -319,9 +319,14 @@ def window_checks(work):
             messagebox.askyesnocancel = asked
         check(tab.show is not None and tab.show.rehearsal, "rehearsal did not start")
         tab.watching.clear()                                   # no network in the test
+        # A rehearsal replays the last REHEARSAL_DAYS of real time, so these
+        # orders are dated from now, not from T0 (which falls out of the window).
+        def ago(minutes):
+            return live_sales.iso(dt.datetime.now(dt.timezone.utc)
+                                  - dt.timedelta(minutes=minutes))
         tab._handle(("answer", {"ok": True, "lines": [
-            line(30, "x", minutes=-60 * 24), line(31, "y", minutes=-60), line(32, "x",
-                                                                            minutes=-30)]}))
+            line(30, "x", orderDate=ago(60 * 24)), line(31, "y", orderDate=ago(60)),
+            line(32, "x", orderDate=ago(30))]}))
         shown = len(tab.tv.get_children())
         check(shown == 1 and len(tab.drip) == 2, f"rehearsal did not drip: {shown} {tab.drip}")
         check("on screen only" in tab.tv.item(tab.tv.get_children()[0], "values")[-1],
