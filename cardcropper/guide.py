@@ -261,6 +261,9 @@ prices on Market. Read-only: changes still go through the change file and the ex
    and MP badge reads LP/MP (NM, HP and DMG are left alone). Only the labels change: the
    grades and the listings stay LP or MP. For just some cards, right-click → Condition →
    LP/MP instead.
+7. Flaws: right-click → Flaws to tick why a card is its condition (creased, bent, indent,
+   holo scratch…), or type your own under Flaws in Edit label…. It prints in brackets
+   above the badge, "(creased)", so whoever is on the stream can say so.
 
 Print at 100% / actual size on the label printer, not "fit to page". Text cut off at an
 edge? Layout… keeps space clear on each side (the label is squeezed into what is left —

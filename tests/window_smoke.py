@@ -603,13 +603,23 @@ def cu_tab_checks(work):
         lt.set_field("qty", "2")
         deadline = _time.time() + 10
         while _time.time() < deadline and not all(
-                lt.tv.item(i, "values")[6] == "2" for i in lt.tv.get_children()):
+                lt.tv.item(i, "values")[7] == "2" for i in lt.tv.get_children()):
             root.update()
             _time.sleep(0.05)
-        check(all(lt.tv.item(i, "values")[6] == "2" for i in lt.tv.get_children())
+        check(all(lt.tv.item(i, "values")[7] == "2" for i in lt.tv.get_children())
               and len(lt.tv.selection()) == 3,
               f"quantity not set on all, or selection lost: "
               f"{[lt.tv.item(i, 'values') for i in lt.tv.get_children()]}")
+        # Flaws: the right-click menu's tick adds one to every selected card, and
+        # the list's Flaws column shows it.
+        lt.set_flaw("creased", True)
+        deadline = _time.time() + 10
+        while _time.time() < deadline and not all(
+                lt.tv.item(i, "values")[6] == "creased" for i in lt.tv.get_children()):
+            root.update()
+            _time.sleep(0.05)
+        check(all(lt.tv.item(i, "values")[6] == "creased" for i in lt.tv.get_children()),
+              f"flaw not set on all: {[lt.tv.item(i, 'values') for i in lt.tv.get_children()]}")
         lpage.destroy()
 
         # Grade by eye: keys save and move on; a regrade replaces; undo; crease rule.

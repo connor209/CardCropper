@@ -98,6 +98,36 @@ def main():
         badge = [t for t in labels.layout(dict(by["KA2"][0], condition="LP/MP"))["text"] if t[5]]
         check(badge and badge[0][4] == "LP/MP", f"LP/MP badge text: {badge}")
 
+        # Flaws: why a card is its condition, "(creased)" above the badge. Kept
+        # tidy (lower case, no repeats), set and cleared per card by the menu,
+        # and never wider than the label however many there are.
+        check("holo scratch" in labels.FLAWS and "indent" in labels.FLAWS, "flaws offered")
+        check(labels.flaw_text("Creased; holo  scratch, creased") == "creased, holo scratch",
+              labels.flaw_text("Creased; holo  scratch, creased"))
+        two = [dict(by["KA2"][0], flaws="bent"), dict(by["KA3"][0])]
+        fov = labels.set_flaw({}, two, "Creased", True)
+        check([t["flaws"] for t in two] == ["bent, creased", "creased"]
+              and fov["KA3"] == {"flaws": "creased"}, f"set_flaw on: {two}")
+        labels.set_flaw(fov, two, "creased", False)
+        check([t["flaws"] for t in two] == ["bent", ""], f"set_flaw off: {two}")
+        hp = dict(by["KA2"][0], condition="HP", flaws="creased")
+        flay = labels.layout(hp)
+        fl = [t for t in flay["text"] if t[4] == "(creased)"]
+        badge = flay["badge"]
+        check(fl and not fl[0][5] and fl[0][1] > badge[3]
+              and abs(fl[0][0] + labels.width("(creased)", "Helvetica", fl[0][3]) - badge[2])
+              < 0.01, f"flaw line not above the badge: {fl} {badge}")
+        check([t for t in flay["text"] if t[5]][0][4] == "HP", "badge still the condition")
+        check(not [t for t in labels.layout(dict(hp, flaws=""))["text"] if "(" in t[4]
+                   and t[4].startswith("(")], "no flaws, no flaw line")
+        many_f = dict(hp, flaws=", ".join(labels.FLAWS))
+        mlay = labels.layout(many_f)
+        for x, _y, font, fs, t, _white in mlay["text"]:
+            check(x >= labels.MARGIN - 0.01 and x + labels.width(t, font, fs)
+                  <= mlay["page"][0] - labels.MARGIN + 0.01, f"off the label: {t!r}")
+        check(labels.apply_edits({}, [dict(hp)], {"flaws": "Bent, bent"})
+              == {"KA2": {"flaws": "bent"}}, "flaws tidied by the edit")
+
         # A correction is kept per job and survives a fresh read.
         ov = labels.overrides_path(path, job())
         labels.save_overrides(ov, {"KA2": {"language": "Chinese", "bogus": "x"}})

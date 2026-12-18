@@ -116,6 +116,7 @@ class LabelsTab(ttk.Frame):
             ("set", "Set", 190), ("number", "Number · print", 120),
             ("language", "Language · year", 120), ("condition", "Cond.", 50,
                                                     {"anchor": "center"}),
+            ("flaws", "Flaws", 130),
             ("qty", "Qty", 45, {"anchor": "e"}),
             ("status", "", 90)), height=18, selectmode="extended")
         wrap.grid(row=0, column=0, sticky="nsew")
@@ -155,7 +156,7 @@ class LabelsTab(ttk.Frame):
         self.edit_btn = b = ttk.Button(right, text="Edit label…", command=self.edit)
         b.pack(anchor="w")
         ui.tip(b, "Correct the selected labels: name, set, number, print, language, year, "
-                  "condition. Kept for this job in labels-<job>.json.")
+                  "condition, flaws. Kept for this job in labels-<job>.json.")
         self.qty_btn = b = ttk.Button(right, text="Set quantity…", command=self.set_qty)
         b.pack(anchor="w", pady=(6, 0))
         ui.tip(b, "How many copies of the selected labels to print — 100 copies of a card you "
@@ -287,7 +288,7 @@ class LabelsTab(ttk.Frame):
                 iid = f"{iid}-{len(self.rows)}"
             self.tv.insert("", "end", iid=iid, values=(
                 lab["sku"], name, set_, num, lang, lab.get("condition", ""),
-                labels.quantity(lab), status),
+                labels.flaw_text(lab.get("flaws")), labels.quantity(lab), status),
                 tags=("problem",) if problem else ("ungraded",) if st != "graded" else ())
             self.rows[iid] = (lab, st)
         ui.restripe(self.tv)
@@ -492,6 +493,21 @@ class LabelsTab(ttk.Frame):
         for c in labels.CONDITIONS:
             cond.add_command(label=c, command=lambda c=c: self.set_field("condition", c))
         m.add_cascade(label="Condition", menu=cond)
+        flaws = tk.Menu(m, tearoff=False)
+        have = [labels.flaw_list(lab.get("flaws")) for lab, _ in sel]
+        extra = [f for h in have for f in h if f not in labels.FLAWS]
+        keep = m._flaw_vars = []
+        for f in list(labels.FLAWS) + list(dict.fromkeys(extra)):
+            on = all(f in h for h in have)
+            # Ticked when every selected card has it: clicking takes it off them
+            # all; otherwise it is added to every one.
+            var = tk.BooleanVar(m, value=on)
+            keep.append(var)                # a variable dropped by Python loses its tick
+            flaws.add_checkbutton(label=f, variable=var,
+                                  command=lambda f=f, on=on: self.set_flaw(f, not on))
+        flaws.add_separator()
+        flaws.add_command(label="No flaws", command=lambda: self.set_field("flaws", ""))
+        m.add_cascade(label="Flaws", menu=flaws)
         m.add_command(label="Quantity…", command=self.set_qty)
         m.add_separator()
         m.add_command(label="Select all", command=self.select_all)
@@ -516,6 +532,21 @@ class LabelsTab(ttk.Frame):
             return
         self.load(self.job_path)
 
+    def set_flaw(self, flaw, on):
+        """Add a flaw to every selected label, or take it off them all, and keep it."""
+        sel = self._selected()
+        if not sel or not self.job:
+            return
+        path = self._overrides()
+        try:
+            labels.save_overrides(path, labels.set_flaw(
+                labels.read_overrides(path), [lab for lab, _ in sel], flaw, on))
+        except OSError as exc:
+            messagebox.showerror("Stream labels", f"Could not save the edits: {exc}",
+                                 parent=self)
+            return
+        self.load(self.job_path)
+
     def edit(self):
         sel = self._selected()
         if not sel or not self.job:
@@ -529,7 +560,7 @@ class LabelsTab(ttk.Frame):
         body.columnconfigure(1, weight=1)
         names = {"name": "Name", "set": "Set (code)", "number": "Number", "finish": "Print",
                  "language": "Language", "year": "Year", "condition": "Condition",
-                 "qty": "Copies (qty)"}
+                 "flaws": "Flaws", "qty": "Copies (qty)"}
         labs = [lab for lab, _ in sel]
         if "qty" in labels.EDITABLE:
             for lab in labs:
@@ -541,6 +572,24 @@ class LabelsTab(ttk.Frame):
             v = tk.StringVar(value=same if same is not None else "")
             if f == "condition":
                 e = ttk.Combobox(body, textvariable=v, values=labels.CONDITIONS, width=42)
+            elif f == "flaws":
+                e = ttk.Frame(body)
+                ent = ttk.Entry(e, textvariable=v, width=34)
+                ent.pack(side="left", fill="x", expand=True)
+                mb = ttk.Menubutton(e, text="Add ▾")
+                pick = tk.Menu(mb, tearoff=False)
+
+                def add(flaw, v=v):
+                    v.set(labels.flaw_text(labels.flaw_list(v.get()) + [flaw]))
+                for fl in labels.FLAWS:
+                    pick.add_command(label=fl, command=lambda fl=fl: add(fl))
+                pick.add_separator()
+                pick.add_command(label="Clear", command=lambda v=v: v.set(""))
+                mb["menu"] = pick
+                mb.pack(side="left", padx=(6, 0))
+                ui.tip(ent, "Why the card is the condition it is, printed in brackets above "
+                            "the badge — (creased). Pick from Add, or type your own, "
+                            "separated by commas.")
             else:
                 e = ttk.Entry(body, textvariable=v, width=44)
             e.grid(row=r, column=1, sticky="ew", pady=2, padx=(8, 0))
