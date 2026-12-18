@@ -58,6 +58,9 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Vintage NM shows LP; Include cards not graded adds the rest, marked.
 - [ ] Tick Print LP and MP as LP/MP: LP and MP cards show LP/MP, NM stays NM; the badge fits on the printed label. Untick: back to LP and MP.
 - [ ] Right-click one card → Condition → LP/MP: just that card shows LP/MP, and Undo my edits puts it back.
+- [ ] Right-click an HP card → Flaws → creased: the Flaws column says creased and the preview has "(creased)" above the badge. Print it: readable, clear of the number line and the badge.
+- [ ] Select three cards → Flaws → holo scratch: all three get it, each keeps its other flaws; tick it again and it comes off all three.
+- [ ] Edit label… → Flaws → Add ▾ → indent, then type a flaw of your own: both print. Make labels again — still there.
 - [ ] Double-click a card, fix the language or set code; Make labels again — the fix is still there.
 - [ ] Select a few cards → Make N labels (selected) prints only those.
 - [ ] Set quantity… 100 on an ungraded card after Edit label… → Condition NM: it shows "set by hand", the button counts 100 more, the PDF has 100 pages of it.

@@ -905,6 +905,13 @@ on it.
    change: the grades and the listings stay LP or MP. The tick is kept for
    every job. For just some cards, right-click → **Condition → LP/MP**, or
    pick LP/MP under Condition in **Edit label…**.
+7. **Flaws.** Say why a card is the condition it is, so whoever is on the
+   stream can tell the buyer without having graded it: right-click →
+   **Flaws** and tick creased, bent, indent, holo scratch, whitening and so on
+   (several selected cards get it all at once; tick it again to take it off),
+   or type your own in **Flaws** under **Edit label…**, separated by commas.
+   It prints in brackets just above the badge, "(creased)", and shows in the
+   list's **Flaws** column. Kept for the job like any other edit.
 
 **Text cut off at the edge?** Label printers rarely print right to the edge,
 and many feed the label a little to one side. **Layout…** (beside Label size)

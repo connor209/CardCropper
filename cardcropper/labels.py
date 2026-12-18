@@ -91,8 +91,9 @@ def save_adjust(adjust):
     folders.save_settings(labels_adjust=clean_adjust(adjust))
 
 
-FIELDS = ("sku", "name", "set", "number", "finish", "language", "year", "condition", "qty")
-EDITABLE = ("name", "set", "number", "finish", "language", "year", "condition", "qty")
+FIELDS = ("sku", "name", "set", "number", "finish", "language", "year", "condition", "flaws",
+          "qty")
+EDITABLE = ("name", "set", "number", "finish", "language", "year", "condition", "flaws", "qty")
 
 #: Most copies of one label in a run — a typo of 10000 for 100 is refused,
 #: not printed.
@@ -254,6 +255,7 @@ def label_from_card(c, language, condition, variant=None):
         "language": _first(c, _LANGUAGE_KEYS) or language,
         "year": year_of(c),
         "condition": (condition or "").upper(),
+        "flaws": "",
         "qty": "1",
     }
 
@@ -323,6 +325,50 @@ def merge_lp_mp(items):
     return items
 
 
+#: Flaws offered for a label: why a card is the condition it is, printed in
+#: brackets under the badge, "HP (creased)", so whoever is on the stream can
+#: say so without having graded it. Any other flaw can still be typed.
+FLAWS = ("creased", "bent", "indent", "scratched", "holo scratch", "whitening",
+         "edge wear", "corner wear", "surface wear", "print line", "ink mark",
+         "water damage", "stain", "off-centre")
+
+
+def flaw_list(text):
+    """'Creased; holo scratch' -> ['creased', 'holo scratch']: lower case, no repeats."""
+    out = []
+    for part in re.split(r"[,;/|]", str(text or "")):
+        part = " ".join(part.split()).lower()
+        if part and part not in out:
+            out.append(part)
+    return out
+
+
+def flaw_text(text_or_list):
+    """The flaws as kept and shown: 'creased, holo scratch'."""
+    items = text_or_list if isinstance(text_or_list, (list, tuple)) else flaw_list(text_or_list)
+    return ", ".join(flaw_list(", ".join(items)))
+
+
+def set_flaw(overrides, labs, flaw, on):
+    """
+    Add `flaw` to (on) or take it off (not on) every label in `labs`, each
+    keeping its other flaws, and record it in `overrides` — the right-click
+    Flaws menu. Returns `overrides`.
+    """
+    flaw = (flaw_list(flaw) or [""])[0]
+    if not flaw:
+        return overrides
+    for lab in labs:
+        have = flaw_list(lab.get("flaws"))
+        if on and flaw not in have:
+            have.append(flaw)
+        elif not on and flaw in have:
+            have.remove(flaw)
+        lab["flaws"] = flaw_text(have)
+        overrides.setdefault(lab["sku"], {})["flaws"] = lab["flaws"]
+    return overrides
+
+
 def apply_edits(overrides, labs, changes):
     """
     Set each field in `changes` ({field: value}) on every label in `labs`, and
@@ -338,6 +384,8 @@ def apply_edits(overrides, labs, changes):
             val = str(val).strip()
             if f == "condition":
                 val = val.upper()
+            elif f == "flaws":
+                val = flaw_text(val)
             mine[f] = val
             lab[f] = val
         if not mine:
@@ -447,6 +495,11 @@ def layout(label, size=DEFAULT_SIZE, adjust=None):
     return lay
 
 
+#: The flaws line, "(creased, bent)", above the badge: (baseline y, largest
+#: size, smallest size) in points on the 51 x 25 mm label.
+FLAWS_LINE = (24.4, 6.5, 4.5)
+
+
 def _layout_box(label, w, h, text_scale=1.0):
     """The layout in a box `w` x `h` points, from its bottom left."""
     sx, sy = w / _BASE_W, h / _BASE_H
@@ -470,6 +523,15 @@ def _layout_box(label, w, h, text_scale=1.0):
         cx, cy = (badge[0] + badge[2]) / 2, (badge[1] + badge[3]) / 2
         text.append((cx - width(ct, "Helvetica-Bold", fs) / 2, cy - BADGE_DROP * fs,
                      "Helvetica-Bold", fs, ct, True))
+        flaws = flaw_list(label.get("flaws"))
+        if flaws:
+            # Just above the badge, lined up with its right edge: clear of the
+            # number line above it and the language line beside the badge.
+            y, big, small = FLAWS_LINE
+            ffs, ft = fit("(" + ", ".join(flaws) + ")", "Helvetica", big * ts, small * ts,
+                          badge[2] - m)
+            text.append((badge[2] - width(ft, "Helvetica", ffs), y * sy, "Helvetica", ffs, ft,
+                         False))
     if lang:
         y, big, small = LANGUAGE
         right = (badge[0] - BADGE_GAP * s) if badge else w - m
