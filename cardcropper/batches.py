@@ -163,6 +163,43 @@ def job_names(history):
     return found
 
 
+def manifests_under(roots):
+    """{code: {folders holding its manifest}} for every manifest-<code>.json under `roots`."""
+    from . import pipeline
+    found = {}
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        for dirpath, names in pipeline._walk(root):             # noqa: SLF001
+            for n in names:
+                if n.startswith("manifest-") and n.endswith(".json"):
+                    found.setdefault(n[len("manifest-"):-len(".json")], set()).add(
+                        os.path.normcase(os.path.abspath(dirpath)))
+    return found
+
+
+def _spent_path():
+    from .conditioning import settings_dir
+    return os.path.join(settings_dir(), "codes-used.txt")
+
+
+def codes_spent():
+    """Codes this computer has given out, wherever their folders are now."""
+    try:
+        with open(_spent_path(), encoding="utf-8") as fh:
+            return [ln.strip() for ln in fh if ln.strip()]
+    except OSError:
+        return []
+
+
+def spend_code(code):
+    if code in codes_spent():
+        return
+    os.makedirs(os.path.dirname(_spent_path()), exist_ok=True)
+    with open(_spent_path(), "a", encoding="utf-8") as fh:
+        fh.write(code + "\n")
+
+
 def load_history(path):
     """Job names from a saved `/jobs/history` JSON, or a plain list of names."""
     with open(path, encoding="utf-8") as fh:

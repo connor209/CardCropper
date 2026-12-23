@@ -54,11 +54,12 @@ def items(root=None):
                         "Cards a price report sent to a person. Check each on Terapeak and "
                         "save the price."))
 
-        n = _safe(lambda: len(in_hand_due(batches)), 0)
+        n = _safe(lambda: len(in_hand_due(batches, root)), 0)
         if n:
-            out.append((f"{n} NM card(s) priced £15+ to check in hand", "batches",
+            out.append((f"{n} NM card(s) priced £15+ to check in hand", "pricebatch",
                         "House rule: NM priced £15 or more is checked with the card in hand "
-                        "before listing."))
+                        "before listing. Price batches → Show → NM £15+: check in hand, then "
+                        "Selected → Checked in hand."))
     else:
         out.append(("Set the Batches folder, so this list can see your batches", "batches",
                     "Batches page → choose the folder your batches live under."))
@@ -104,19 +105,27 @@ def _downloads_waiting():
         return []
     cutoff = time.time() - 14 * 86400
     return [n for n in names if n.endswith(".json") and (
-        n.startswith("job-") or n.startswith("carduploader-history"))
+        n.startswith(("job-", "carduploader-history", "carduploader-jobs")))
         and os.path.getmtime(os.path.join(d, n)) >= cutoff]
 
 
-def in_hand_due(batches):
-    """SKUs priced NM £15+ whose in-hand check is not recorded in their grades file."""
-    from . import grading, pricing, report
+def in_hand_due(batches, root=None):
+    """
+    SKUs priced NM £15+ and not yet checked in hand: from every batch priced
+    on Price batches under `root` (marked there), and from the older Price &
+    report files of batches never priced there (marked in the grades file).
+    """
+    from . import grading, house_batch, pipeline, pricing, report
     due = []
+    for dirpath, names in (pipeline._walk(root) if root else ()):     # noqa: SLF001
+        for n in names:
+            if n.startswith("pricebatch-") and n.endswith(".json"):
+                pb = pipeline._read_json(os.path.join(dirpath, n))    # noqa: SLF001
+                due += house_batch.in_hand_due((pb or {}).get("rows") or [])
     for b in batches:
         priced_path = b.files.get("priced")
-        if not priced_path:
+        if not priced_path or b.files.get("pricebatch"):
             continue
-        from . import pipeline
         priced = [pricing.Priced(**d) for d in (pipeline._read_json(priced_path)  # noqa: SLF001
                                                  or [])]
         rows = grading.read_grades(b.files.get("grades", ""))

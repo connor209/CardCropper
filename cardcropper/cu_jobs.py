@@ -88,7 +88,19 @@ def save_job(data, name=None, root=None):
 
 
 def fetch_history(token, get=None):
-    return (get or carduploader_api.history)(token=token)
+    """Every job, from CardUploader — kept too, as the history Make batches takes its codes from."""
+    from .conditioning import settings_dir
+    data = (get or carduploader_api.history)(token=token)
+    if jobs_in(data):
+        try:
+            os.makedirs(settings_dir(), exist_ok=True)
+            path = os.path.join(settings_dir(), "carduploader-history.json")
+            with open(path + ".part", "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.replace(path + ".part", path)
+        except OSError:
+            pass                                    # the list itself still shows
+    return data
 
 
 def fetch_job(job, token, root=None, get=None):

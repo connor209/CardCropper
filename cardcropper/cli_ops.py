@@ -20,6 +20,7 @@ import json
 import os
 import random
 import sys
+import time
 from dataclasses import asdict
 
 from . import (audits, batches, carduploader_api, checks, conditioning, grading,
@@ -113,8 +114,31 @@ def batch_cmd(argv):
         sys.exit("the history holds no job names — refusing to start codes from scratch. "
                  "Check the file, or pass --codes.")
     codes = [c.strip().upper() for c in a.codes.split(",")] if a.codes else None
+    # The history only knows batches that were UPLOADED before it was saved.
+    # A code is spent when its manifest is written, so those count as well.
+    from . import folders as folders_
+    made = batches.manifests_under([folders_.load_settings().get("batches_root", ""), *a.folders])
+    here = {os.path.normcase(os.path.abspath(f)) for f in a.folders}
+    again = sorted({c for c, dirs in made.items() if dirs & here})
+    if codes:
+        # Making a folder's own batch again under its own code is fine.
+        names = names + [c for c, dirs in made.items() if dirs - here]
+    elif again:
+        sys.exit(f"already made into batch(es) {', '.join(again)}: these folders have manifests. "
+                 f"To make them again under the same codes, put {','.join(again)} in Codes.")
+    else:
+        cu_latest = batches.latest_code(names, a.game)
+        names = names + list(made) + batches.codes_spent()
+        if batches.latest_code(names, a.game) != cu_latest:
+            print(f"batches made here go up to {batches.latest_code(names, a.game)}, past "
+                  "CardUploader's history: carrying on from there")
+    if a.history:
+        days = (time.time() - os.path.getmtime(a.history)) / 86400
+        if days >= 1:
+            print(f"NOTE: the CardUploader history is {int(days)} day(s) old. If batches were made "
+                  "on another computer since, save it again first, or codes can repeat.")
     plan = batches.plan_batches(a.folders, a.game, a.language, names, a.per, a.order, codes)
-    print(f"latest code in CardUploader: {batches.latest_code(names, a.game) or '(none)'}")
+    print(f"latest code used: {batches.latest_code(names, a.game) or '(none)'}")
     for b in plan:
         missing = sum(1 for c in b.cards if c.missing)
         print(f"{b.code}: {len(b.cards)} card(s) from {b.source}"
@@ -126,6 +150,7 @@ def batch_cmd(argv):
     worst = 0
     for b in plan:
         j, c = batches.write_manifest(b)
+        batches.spend_code(b.code)
         print(f"  wrote {j}")
         if a.no_checks:
             continue
@@ -320,11 +345,12 @@ def changes_cmd(argv):
     job, job_id, name = _load_job(a.job)
     tag = name or job_id or "job"
     game = carduploader_api.game_of_tcg(variants.job_tcg(job))
-    changes = []
+    changes, on_hold = [], set()
     if a.grades:
         _, capped, _ = audits.nm_status(audits.read_audits(p["audits"]), game)
         final = {s: g for s, (g, _, _) in grading.final_grades(grading.read_grades(a.grades)).items()}
         cc, holds = report.condition_changes(job, final, game, capped)
+        on_hold |= {s for s, g in final.items() if g == grading.HOLD}
         changes += cc
         print(f"{len(cc)} condition change(s); {len(holds)} card(s) not graded or held")
     if a.price_batch:
@@ -337,6 +363,10 @@ def changes_cmd(argv):
             print(f"  held {sku}: {why}")
         if len(held) > 12:
             print(f"  … and {len(held) - 12} more")
+        due = house_batch.in_hand_due(pb["rows"])
+        if due:
+            print(f"{len(due)} NM card(s) at £15+ not marked checked in hand: "
+                  + ", ".join(due[:12]) + (" …" if len(due) > 12 else ""))
     elif a.pricing and not os.path.exists(os.path.join(a.pricing, f"priced-{tag}.json")):
         print(f"no priced-{tag}.json in {a.pricing} — price the job first; no price changes")
     elif a.pricing:
@@ -349,8 +379,15 @@ def changes_cmd(argv):
         vc, holds, undecided = variants.queue_changes(variants.read_queue(a.variants))
         changes += vc
         print(f"{len(vc)} variant switch(es); {len(holds)} held; {len(undecided)} undecided")
+        on_hold |= {s for s, _ in holds}
         if undecided:
             print("  undecided: " + ", ".join(undecided))
+    # HOLD, by grade or on the Variants page, holds the whole card: not its
+    # price, its condition or its printing.
+    changes = [c for c in changes if c["sku"] not in on_hold]
+    if on_hold:
+        print("On HOLD, nothing sent (do not list these): "
+              + ", ".join(sorted(on_hold, key=batches.batch.natural_key)))
     out = a.out or os.path.join(os.path.dirname(os.path.abspath(a.job)), f"changes-{tag}.json")
     variants.write_change_file(out, job_id, name, game, changes, variants.job_tcg(job))
     listed = sum(1 for c in changes if c["listed"])

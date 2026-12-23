@@ -1413,6 +1413,110 @@ def cu_several_checks(work):
         root.destroy()
 
 
+def push_safety_checks(work):
+    """HOLD in the change file, codes given once, the £15+ reminder, grades on the other computer."""
+    import contextlib
+    import io
+    import json as _json
+    import time as _time
+    import tkinter as tk
+    from tkinter import messagebox
+    from cardcropper import (change_files, claims, cli_ops, cu_jobs, folders, grading,
+                             house_batch as hb, today, ui, variants)
+    from cardcropper.conditioning import settings_dir
+    from cardcropper.price_batch_tab import PriceBatchTab
+    folder = os.path.join(work, "WA")
+    os.makedirs(folder)
+    folders.save_settings(batches_root=work, recent={})
+    path = os.path.join(folder, "job-WA.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        _json.dump({"jobName": "WA", "jobId": "wa", "settings": {"tcg": "pokemon english"},
+                    "results": {"cards": [
+                        {"sku": f"WA{i}", "title": f"Card{i} {i}/100 NM", "cardName": f"Card{i}",
+                         "variant": "Normal", "condition": "NM", "price": "2.49", "imageUrls": {},
+                         "inventoryId": f"WA{i}", "skus": []} for i in (1, 2, 3)]}}, fh)
+    gpath = os.path.join(folder, "grades-WA.csv")
+    grading.record(gpath, "WA1", grading.Assessment("HOLD"), "HOLD", [])
+    with open(os.path.join(folder, "variant-queue-WA.csv"), "w", encoding="utf-8") as fh:
+        fh.write("sku,decision\nWA2,HOLD\n")
+    b = hb.new_batch(variants.load_job(path))
+    b = hb.apply_results(b, {f"WA{i}": {"suggested_pence": 2999, "n_comps": 9, "decision": "apply"}
+                             for i in (1, 2, 3)})
+    hb.save(b, hb.path_for(path, "WA"))
+    cpath, said = change_files.write(path)
+    with open(cpath, encoding="utf-8") as fh:
+        got = [(c["sku"], c["field"]) for c in _json.load(fh)["changes"]]
+    check(got == [("WA3", "price")] and "On HOLD, nothing sent (do not list these): WA1, WA2" in said,
+          f"held cards sent: {got} {said}")
+    n = [t for t, page, _ in today.items(work) if "check in hand" in t and page == "pricebatch"]
+    check(n and n[0].startswith("3 NM"), f"£15+ reminder: {today.items(work)}")
+
+    # Batch codes: the same old history, asked twice, gives different codes.
+    hist = os.path.join(work, "history.json")
+    with open(hist, "w", encoding="utf-8") as fh:
+        _json.dump({"jobs": [{"jobName": "WB", "id": "1"}]}, fh)
+
+    def make(name, *more):
+        d = os.path.join(work, name)
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "0001_1_front.jpg"), "wb").close()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                cli_ops.batch_cmd([d, "--game", "pokemon", "--no-checks", *more])
+            except (SystemExit, ValueError) as exc:
+                return str(exc)
+        return sorted(f for f in os.listdir(d) if f.startswith("manifest-") and f.endswith(".json"))
+    check(make("s1", "--history", hist) == ["manifest-WC.json"], "first code")
+    check(make("s2", "--history", hist) == ["manifest-WD.json"], "a code was given out twice")
+    check("already made into batch(es) WC" in make("s1", "--history", hist), "a folder made twice")
+    check(make("s1", "--history", hist, "--codes", "WC") == ["manifest-WC.json"], "remade under its own code")
+    check("already used" in make("s3", "--history", hist, "--codes", "WD"), "another folder's code taken")
+    shutil.rmtree(os.path.join(work, "s2"))
+    check(make("s4", "--history", hist) == ["manifest-WE.json"], "a spent code came back")
+    cu_jobs.fetch_history("t", get=lambda token: {"jobs": [{"jobName": "WZ", "id": "9"}]})
+    with open(os.path.join(settings_dir(), "carduploader-history.json"), encoding="utf-8") as fh:
+        check("WZ" in fh.read(), "listing the jobs did not keep the history")
+
+    # Graded on the other computer: says so before pricing; not when the grades are here.
+    row = {"job_key": "WA", "stage": "grading", "computer": "OTHER-PC", "who": "Sam", "state": "done",
+           "done_count": 3, "total_count": 3, "updated_at": "2026-12-23T10:00:00Z"}
+    check(claims.graded_elsewhere({"grading": row}, "WA", 1, me="ME")
+          and not claims.graded_elsewhere({"grading": row}, "WA", 3, me="ME")
+          and not claims.graded_elsewhere({"grading": row}, "WA", 0, me="OTHER-PC"), "graded elsewhere")
+    asked, answer = [], [False]
+    real = messagebox.askyesno
+    messagebox.askyesno = lambda t, m, **k: asked.append(m) or answer[0]
+    root = tk.Tk()
+    try:
+        ui.apply_theme(root)
+        page = tk.Frame(root)
+        page.pack()
+        tab = PriceBatchTab(page)
+        tab.claims_api = {"get": lambda p: {"claims": [row]}, "post": lambda p, x: None}
+
+        def pump(until):
+            end = _time.time() + 10
+            while _time.time() < end and not until():
+                root.update()
+                _time.sleep(0.02)
+        tab.load(path)
+        pump(lambda: asked)
+        root.update()
+        check(asked and "Sam graded WA on OTHER-PC" in asked[0] and not tab.parts, f"asked {asked}")
+        answer[0] = True
+        tab.load(path)
+        pump(lambda: tab.parts)
+        check(tab.tv.set("WA1", "status") == "On HOLD" and tab.tv.set("WA1", "price") == "", "HOLD row")
+        tab.tv.selection_set(["WA2", "WA3"])
+        tab.bulk("inhand")
+        check(hb.in_hand_due(tab.rows) == [], "checked in hand not kept")
+        check(not [t for t, _, _ in today.items(work) if "check in hand" in t], "reminder not cleared")
+    finally:
+        messagebox.askyesno = real
+        root.destroy()
+
+
 def fetch_several_checks():
     """Several jobs fetched in one go; one that fails is named and the rest are saved."""
     import time as _time
@@ -1744,6 +1848,7 @@ def window_checks():
     several_batches_checks(tempfile.mkdtemp(prefix="cc-several-"))
     fetch_several_checks()
     cu_several_checks(tempfile.mkdtemp(prefix="cc-cusev-"))
+    push_safety_checks(tempfile.mkdtemp(prefix="cc-psafe-"))
     grade_undo_checks(tempfile.mkdtemp(prefix="cc-gundo-"))
     from cardcropper import gui, guide, ui, updater
     import cardcropper.shell as shell_mod

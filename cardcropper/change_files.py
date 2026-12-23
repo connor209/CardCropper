@@ -23,7 +23,7 @@ class NothingToWrite(ValueError):
 
 
 def listing_grades(job_path, job):
-    """{sku: listing condition} from grades-<job>.csv, after the listing rules."""
+    """{sku: listing condition, or HOLD} from grades-<job>.csv, after the listing rules."""
     from . import audits, cli_ops
     g = os.path.join(os.path.dirname(os.path.abspath(job_path)), f"grades-{job.get('jobName') or ''}.csv")
     if not os.path.exists(g):
@@ -34,7 +34,7 @@ def listing_grades(job_path, job):
         _, capped, _ = audits.nm_status(audits.read_audits(cli_ops.paths()["audits"]), game)
     except Exception:                                       # noqa: BLE001
         capped = False
-    return hb.listing_conditions(job, final, game, capped)
+    return hb.listing_conditions(job, final, game, capped, holds=True)
 
 
 def write(job_path):

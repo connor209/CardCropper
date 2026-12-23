@@ -30,7 +30,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
-from . import change_files, claims, cu_jobs, folders, house_api, house_batch as hb, market, ui, variants
+from . import change_files, claims, cu_jobs, folders, grading, house_api, house_batch as hb, market, ui, variants
 
 #: Rule kinds if Comp Finder cannot be asked (its own list wins when it answers).
 RULE_KINDS = (("stamped", "Stamped"), ("graded", "Graded / slab"), ("lot", "Lot / bundle"),
@@ -234,7 +234,8 @@ class PriceBatchTab(ttk.Frame):
         wrap.grid(row=0, column=0, sticky="nsew")
         self._show_batch_column()
         for tag, colour in (("thin", ui.C["warn"]), ("failed", ui.C["bad"]),
-                            ("ready", ui.C["ok"]), ("checked", ui.C["ok"])):
+                            ("ready", ui.C["ok"]), ("checked", ui.C["ok"]),
+                            ("hold", ui.C["bad"])):
             self.tv.tag_configure(tag, foreground=colour)
         self.tv.bind("<<TreeviewSelect>>", lambda _e: self._picked_row())
         self.tv.bind("<Control-a>", lambda _e: (self.tv.selection_set(self.tv.get_children()), "break")[1])
@@ -485,6 +486,20 @@ class PriceBatchTab(ttk.Frame):
                                                                parent=self):
                 notes.append(f"Not opened: {name} is being priced elsewhere.")
                 continue
+            here = len({r["sku"] for r in grading.read_grades(grading.grades_path(
+                os.path.dirname(os.path.abspath(part.path)), name))})
+            msg = claims.graded_elsewhere(by_job.get(claims.job_key(name)), name, here)
+            if msg and old is None:
+                if not messagebox.askyesno(
+                        "Graded on another computer", msg + "\n\nWithout them, cards are priced at "
+                        "CardUploader's condition, so an LP card could go up as NM. It is safe if "
+                        "those grades have been pushed to CardUploader and you have fetched this "
+                        "batch since. Otherwise price it on the computer that graded it, or copy "
+                        f"grades-{name}.csv into this batch's folder.\n\nOpen it anyway?",
+                        icon="warning", default="no", parent=self):
+                    notes.append(f"Not opened: {name}'s grades are on another computer.")
+                    continue
+                notes.append(f"{name}: graded on another computer, grades not here.")
             # A card is found by its SKU, so two open jobs cannot share one.
             clash = [r["sku"] for r in part.batch["rows"] if r["sku"] in seen]
             if clash:
@@ -633,21 +648,26 @@ class PriceBatchTab(ttk.Frame):
         if self._pickup_after is not None:
             self.after_cancel(self._pickup_after)
         self._pickup_after = None
-        moved, changed = [], []
+        moved, freed, changed = [], [], []
         for p in self.parts:
             try:
                 grades = change_files.listing_grades(p.path, p.job)
                 printings = variants.chosen_variants(p.path, p.job)
             except Exception:                               # noqa: BLE001 — a file mid-write
                 continue
-            before = {r["sku"]: (r["condition"], r["variant"], r.get("graded"))
+            before = {r["sku"]: (r["condition"], r["variant"], r.get("graded"), bool(r.get("held")))
                       for r in p.batch["rows"]}
+            follow = {r["sku"] for r in p.batch["rows"] if not hb.needs_price(r)}
             merged, _, _ = hb.merge_job(p.batch, p.job, grades, printings)
             here = [r["sku"] for r in merged["rows"]
-                    if before.get(r["sku"]) != (r["condition"], r["variant"], r.get("graded"))]
+                    if before.get(r["sku"]) != (r["condition"], r["variant"], r.get("graded"),
+                                                bool(r.get("held")))]
             if here:
                 p.batch = hb.log(merged, f"picked up {len(here)} grade/printing change(s)")
                 moved += here
+                # A copy whose first copy was regraded now needs a price of its own.
+                freed += [r["sku"] for r in merged["rows"]
+                          if r["sku"] in follow and r["sku"] not in here and hb.needs_price(r)]
                 changed.append(p)
         if not moved:
             return
@@ -655,7 +675,7 @@ class PriceBatchTab(ttk.Frame):
         self._fill()
         for p in changed:
             self._touch(p)
-        reprice = self._unpriced(moved)
+        reprice = self._unpriced(moved + freed)
         busy = self._busy()
         self.state_lbl.configure(text=f"{len(moved)} card(s) graded or re-printed — "
                                       + (("priced again after this run." if busy else
@@ -804,7 +824,9 @@ class PriceBatchTab(ttk.Frame):
             price, where = hb.shown_price(rows, r)
             d = None if price is None or r.get("current") is None or where == "joins" \
                 else price - r["current"]
-            if where == "joins":
+            if st == "hold":
+                price_txt, d, decision = "", None, "Nothing is sent"
+            elif where == "joins":
                 price_txt = f"joins {_p(price)}" if price is not None else "joins"
                 decision = "Listing keeps its price"
             elif where == "copy":
@@ -864,7 +886,10 @@ class PriceBatchTab(ttk.Frame):
                  + f" · {r['condition']}" + (" (your grade)" if r.get("graded") else ""),
                  f"CardUploader: {_p(r.get('current')) or '—'}"
                  + (" · LISTED — a change pushes to eBay" if r.get("listed") else "")]
-        if r.get("joins"):
+        if r.get("held"):
+            lines.append("ON HOLD: nothing about this card goes in the change file. Do not list it "
+                         "on CardUploader until you have graded it.")
+        elif r.get("joins"):
             lines.append(f"JOINS YOUR LIVE LISTING ({r.get('catalog_sku') or 'same SKU'}) at "
                          f"{_p(r.get('join_price')) or 'its price'}: no price needed — the "
                          "listing keeps its own, and the change file leaves this card alone.")

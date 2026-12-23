@@ -68,14 +68,15 @@ DECISION_TEXT = {"apply": "Apply", "terapeak": "Check Terapeak", "keep": "Keep c
 STATUS_TEXT = {"unpriced": "Not priced", "ready": "Ready", "thin": "Check first",
                "checked": "Checked ✓", "needsprice": "Needs a price",
                "toolow": "Under £0.99", "failed": "Lookup failed", "same": "No change",
-               "joins": "Joins a listing", "copy": "Another copy"}
+               "joins": "Joins a listing", "copy": "Another copy", "hold": "On HOLD"}
 #: Statuses whose price may go in the change file.
 SENDABLE = {"ready", "checked"}
 
 FILTERS = (("all", "All"), ("unpriced", "Not priced"), ("thin", "Check first"),
            ("checked", "Checked"), ("ready", "Ready"), ("needsprice", "Needs a price"),
            ("failed", "Lookup failed"), ("changes", "Price changes"), ("same", "No change"),
-           ("joins", "Joins a listing"), ("copy", "Another copy"))
+           ("joins", "Joins a listing"), ("copy", "Another copy"), ("hold", "On HOLD"),
+           ("inhand", "NM £15+: check in hand"))
 SORTS = (("attention", "Needs attention first"), ("sku", "SKU"), ("name", "Name"),
          ("price-desc", "Your price, highest"), ("comps-desc", "Sold comps, highest"),
          ("change-desc", "Biggest change"))
@@ -83,7 +84,8 @@ SORTS = (("attention", "Needs attention first"), ("sku", "SKU"), ("name", "Name"
 BULK = (("comps", "Price from sold comps"), ("compsPct", "Sold comps ± %…"),
         ("price", "One price for all…"), ("ladder", "Round up to .49 / .99"),
         ("current", "Keep CardUploader's price"), ("clear", "Clear price"),
-        ("check", "Mark checked"), ("uncheck", "Unmark checked"))
+        ("check", "Mark checked"), ("uncheck", "Unmark checked"),
+        ("inhand", "Checked in hand (NM £15+)"), ("notinhand", "Not checked in hand"))
 
 
 def _now():
@@ -159,13 +161,18 @@ def name_from_title(title):
     return cut if cut and cut != t else ""
 
 
-def listing_conditions(job, final, game, capped=False):
-    """{sku: the LISTING condition} from final grades — the same reading the change file uses."""
+def listing_conditions(job, final, game, capped=False, holds=False):
+    """
+    {sku: the LISTING condition} from final grades — the same reading the
+    change file uses. `holds` puts cards on HOLD in too, as HOLD.
+    """
     from . import audits, grading
     out = {}
     for c in variants.job_cards(job):
         g = final.get(c.get("sku", ""))
         if not g or g == grading.HOLD:
+            if g and holds:
+                out[c["sku"]] = grading.HOLD
             continue
         vintage = grading.is_vintage(game, c.get("year"), c.get("setName", ""))
         out[c["sku"]] = audits.apply_cap(grading.listing_grade(g, game, vintage), capped)
@@ -173,6 +180,12 @@ def listing_conditions(job, final, game, capped=False):
 
 
 def row_from_card(c, game, language, condition=None, variant=None):
+    from . import grading
+    # On HOLD: not a grade, so the condition stays CardUploader's — and
+    # nothing about the card goes in the change file.
+    held = condition == grading.HOLD
+    if held:
+        condition = None
     imgs = c.get("imageUrls") or {}
     title = str(c.get("title") or "")
     name = str(c.get("cardName") or c.get("name") or "").strip() or name_from_title(title)
@@ -193,6 +206,7 @@ def row_from_card(c, game, language, condition=None, variant=None):
         "language": language,
         "condition": (condition or c.get("condition") or "NM"),
         "graded": bool(condition),
+        "held": held,
         # What CardUploader has now, so a grade or printing that differs reads
         # as a change on screen and in the change file's count.
         "cu_condition": str(c.get("condition") or "").upper(),
@@ -215,6 +229,7 @@ def row_from_card(c, game, language, condition=None, variant=None):
         "picks": None,
         "picks_price": None,
         "checked_at": None,
+        "in_hand_at": None,
         "vote": None,
         "note": "",
     }
@@ -235,12 +250,21 @@ def link_copies(rows):
     Rows sharing a catalogue SKU are one listing. If any of them joins a live
     listing they all do (it is one key). Otherwise the first by SKU is the one
     priced and the rest are its copies (`copy_of`), which take its price.
+
+    CardUploader's key is for the condition and printing IT has. A card your
+    grade or printing changes will not be under that key once pushed: it
+    leaves the listing, and is one with only the copies changed the same way.
+    A card on HOLD is nobody's copy, and nobody is its.
     """
     groups = {}
-    for r in rows:
-        if r.get("catalog_sku"):
-            groups.setdefault(r["catalog_sku"], []).append(r["sku"])
     by_sku = {r["sku"]: dict(r, copy_of="") for r in rows}
+    for r in by_sku.values():
+        if not r.get("catalog_sku") or r.get("held"):
+            continue
+        moved = (condition_change(r), printing_change(r).lower())
+        if any(moved):
+            r.update(joins=False, join_price=None)
+        groups.setdefault((r["catalog_sku"], *moved), []).append(r["sku"])
     for skus in groups.values():
         members = [by_sku[s] for s in sorted(skus, key=_sku_key)]
         if any(m.get("joins") for m in members):
@@ -267,8 +291,8 @@ def printing_change(r):
 
 
 def needs_price(r):
-    """Whether a row is priced at all: not a card joining a live listing, not a copy of another row."""
-    return not r.get("joins") and not r.get("copy_of")
+    """Whether a row is priced at all: not on HOLD, joining a live listing, or a copy of another row."""
+    return not r.get("held") and not r.get("joins") and not r.get("copy_of")
 
 
 def new_batch(job, job_path="", grades=None, settings=None, printings=None):
@@ -310,15 +334,15 @@ def merge_job(batch, job, grades=None, printings=None):
         keep = dict(old)
         for k in ("title", "name", "name_guessed", "number", "set", "year",
                   "current", "listed", "inventory_id", "image", "image_db", "variant_chosen",
-                  "catalog_sku", "joins", "join_price", "cu_condition", "cu_variant"):
+                  "catalog_sku", "joins", "join_price", "cu_condition", "cu_variant", "held"):
             keep[k] = f.get(k)
         if f["variant"] != old.get("variant"):
             # Another printing is another card: its comps were for the old one.
-            keep["variant"] = f["variant"]
+            keep.update(variant=f["variant"], in_hand_at=None)
             keep = _drop_comps(keep)
         if f["graded"] and f["condition"] != old.get("condition"):
             # A new grade is a different product: its comps were for the old one.
-            keep.update(condition=f["condition"], graded=True)
+            keep.update(condition=f["condition"], graded=True, in_hand_at=None)
             keep = _drop_comps(keep)
         elif not f["graded"] and old.get("graded"):
             # The grade was taken back: CardUploader's condition again.
@@ -598,6 +622,8 @@ def is_thin(r):
 
 
 def status(r):
+    if r.get("held"):
+        return "hold"
     if r.get("joins"):
         return "joins"
     if r.get("copy_of"):
@@ -668,8 +694,10 @@ def bulk(batch, skus, op, value=None):
     """
     A bulk edit on the given rows (already narrowed to ticked AND on screen).
     ops: comps, compsPct (value = ±pct), price (value = pence), ladder,
-    current, clear, check, uncheck.
+    current, clear, check, uncheck, inhand, notinhand.
     """
+    if op in ("inhand", "notinhand"):       # about the card itself, so copies and joins too
+        return _map(batch, skus, lambda r: dict(r, in_hand_at=_now() if op == "inhand" else None))
     priced = {r["sku"] for r in batch["rows"] if needs_price(r)}
     skus = [s for s in skus if s in priced]
     if op == "check":
@@ -726,7 +754,7 @@ def shown_price(rows, r):
 
 def sends(rows, r):
     """Whether the change file carries a price for this row."""
-    if r.get("joins"):
+    if r.get("joins") or r.get("held"):
         return False
     lead = next((x for x in rows if x["sku"] == r["copy_of"]), None) if r.get("copy_of") else r
     if lead is None or status(lead) not in SENDABLE:
@@ -734,13 +762,30 @@ def sends(rows, r):
     return lead.get("price") is not None and lead["price"] != r.get("current")
 
 
+def in_hand_due(rows):
+    """
+    SKUs of NM cards going up at £15 or more and not marked checked in hand —
+    by the condition each lists at and the price it lists at. Every copy
+    counts: each is its own card to look at.
+    """
+    from . import grading
+    return [r["sku"] for r in rows
+            if not r.get("held") and not r.get("listed") and not r.get("in_hand_at")
+            and grading.needs_in_hand(str(r.get("condition") or "").upper(),
+                                      pounds(shown_price(rows, r)[0]))]
+
+
 def filter_rows(rows, flt="all", q=""):
     words = _norm(q).split()
+    due = set(in_hand_due(rows)) if flt == "inhand" else ()
     out = []
     for r in rows:
         st = status(r)
         if flt == "changes":
             if not sends(rows, r):
+                continue
+        elif flt == "inhand":
+            if r["sku"] not in due:
                 continue
         elif flt == "thin":
             if st != "thin":
@@ -762,7 +807,7 @@ def _sku_key(sku):
 
 def sort_rows(rows, sort="attention"):
     rank = {"failed": 0, "unpriced": 1, "needsprice": 1, "toolow": 1, "thin": 2,
-            "checked": 3, "ready": 3, "same": 4, "copy": 5, "joins": 6}
+            "checked": 3, "ready": 3, "same": 4, "copy": 5, "joins": 6, "hold": 7}
     keyf = {
         "attention": lambda r: (rank.get(status(r), 5), _sku_key(r["sku"])),
         "sku": lambda r: _sku_key(r["sku"]),
@@ -784,10 +829,13 @@ def ticked_on_screen(ticked, shown):
 def totals(rows):
     """`cards` is the rows to price — not a card joining a listing, not a second copy."""
     t = {"cards": 0, "rows": len(rows), "priced": 0, "value": 0, "by_status": {}, "changes": 0,
-         "to_check": 0, "joins": 0, "copies": 0}
+         "to_check": 0, "joins": 0, "copies": 0, "held": 0}
     for r in rows:
         st = status(r)
         t["by_status"][st] = t["by_status"].get(st, 0) + 1
+        if st == "hold":
+            t["held"] += 1
+            continue
         p, _ = shown_price(rows, r)
         if p is not None:
             t["value"] += p
@@ -812,7 +860,7 @@ def summary_line(rows):
     parts = [f"{t['rows']} cards", f"{t['priced']} of {t['cards']} to price priced",
              f"value {money(t['value'])}"]
     conds = sum(1 for r in rows if condition_change(r))
-    prints = sum(1 for r in rows if printing_change(r))
+    prints = sum(1 for r in rows if printing_change(r) and not r.get("held"))
     if conds or prints:
         parts.append(" and ".join(filter(None, [f"{conds} condition change(s)" if conds else "",
                                                 f"{prints} printing change(s)" if prints else ""])))
@@ -820,8 +868,13 @@ def summary_line(rows):
         parts.append(f"{t['joins']} join a listing")
     if t["copies"]:
         parts.append(f"{t['copies']} copies follow their first")
+    if t["held"]:
+        parts.append(f"{t['held']} on HOLD")
     if t["to_check"]:
         parts.append(f"{t['to_check']} to check")
+    due = len(in_hand_due(rows))
+    if due:
+        parts.append(f"{due} NM £15+ to check in hand")
     if t["changes"]:
         parts.append(f"{t['changes']} price change(s) ready")
     return " · ".join(parts)
@@ -831,7 +884,7 @@ def stage(batch):
     """Where a batch has got to, for the list of batches."""
     t = totals(batch["rows"])
     if not t["cards"]:
-        return "Empty"
+        return "All on HOLD" if t["held"] and t["held"] == t["rows"] else "Empty"
     n_priced = sum(1 for r in batch["rows"] if needs_price(r)
                    and (r.get("comps") or r.get("price") is not None))
     if not n_priced:

@@ -332,6 +332,55 @@ def late_answer_checks():
     check(hb.still_asked(moved["rows"][1], b["settings"], asked[moved["rows"][1]["sku"]]), "current price")
 
 
+def regraded_copy_checks():
+    """A grade or printing that moves a card off its listing moves it off that price; HOLD sends nothing."""
+    def batch(grades, printings=None, **card):
+        j = job()
+        c = dict(j["results"]["cards"][0], catalogSku="CS-A", condition="NM", price="2.49", **card)
+        j["results"]["cards"] = [dict(c, sku=s, inventoryId=s) for s in ("KQ1", "KQ2", "KQ3", "KQ4")]
+        return hb.new_batch(j, grades=grades, printings=printings), j
+
+    def by(b):
+        return {r["sku"]: r for r in b["rows"]}
+    b, j = batch({"KQ1": "NM", "KQ2": "HP", "KQ4": "HP"})
+    rows = by(b)
+    check([rows[s]["copy_of"] for s in ("KQ1", "KQ2", "KQ3", "KQ4")] == ["", "", "KQ1", "KQ2"],
+          "copies are the ones at the same condition")
+    b = hb.apply_results(b, {"KQ1": answer("KQ1", 4999)})
+    changes, held = hb.price_changes(b)
+    check({c["sku"]: c["value"] for c in changes} == {"KQ1": "49.99", "KQ3": "49.99"}
+          and {s for s, _ in held} == {"KQ2", "KQ4"}, f"HP copies took the NM price: {changes} {held}")
+    # The first copy regraded after pricing: the rest are not left on its price.
+    b, _, _ = hb.merge_job(b, j, grades={"KQ1": "HP"})
+    rows = by(b)
+    check(rows["KQ3"]["copy_of"] == "KQ2" and not rows["KQ2"]["copy_of"] and not hb.price_changes(b)[0],
+          "NM copies kept following a card now HP")
+    b, _ = batch({}, {"KQ2": "Reverse Holofoil"})
+    check(not by(b)["KQ2"]["copy_of"] and by(b)["KQ3"]["copy_of"] == "KQ1", "another printing is no copy")
+
+    # Regraded, a card does not join the listing CardUploader meant.
+    b, _ = batch({"KQ2": "HP"}, reuse={"values": {"price": 30}})
+    check(by(b)["KQ1"]["joins"] and not by(b)["KQ2"]["joins"] and hb.needs_price(by(b)["KQ2"]),
+          "an HP card joined the NM listing")
+
+    # HOLD: first copy or not, it sends nothing and nobody follows it.
+    b, j = batch({"KQ1": "HOLD"})
+    rows = by(b)
+    check(hb.status(rows["KQ1"]) == "hold" and rows["KQ1"]["condition"] == "NM"
+          and rows["KQ3"]["copy_of"] == "KQ2" and not hb.needs_price(rows["KQ1"]), "hold")
+    b = hb.apply_results(b, {"KQ1": answer("KQ1", 1999), "KQ2": answer("KQ2", 1999)})
+    changes, held = hb.price_changes(b)
+    check({c["sku"] for c in changes} == {"KQ2", "KQ3", "KQ4"} and ("KQ1", "On HOLD") in held, "hold sent")
+    check("1 on HOLD" in hb.summary_line(b["rows"]) and hb.totals(b["rows"])["held"] == 1, "summary")
+
+    # NM at £15+: every copy is to be checked in hand, until marked or regraded.
+    check(hb.in_hand_due(b["rows"]) == ["KQ2", "KQ3", "KQ4"], "in hand due")
+    b = hb.bulk(b, ["KQ2", "KQ3"], "inhand")
+    check([r["sku"] for r in hb.filter_rows(b["rows"], "inhand")] == ["KQ4"], "in hand filter")
+    b, _, _ = hb.merge_job(b, j)                              # off HOLD, fetched again
+    check(hb.in_hand_due(b["rows"]) == ["KQ1", "KQ4"], f"marks lost: {hb.in_hand_due(b['rows'])}")
+
+
 def client_checks():
     calls = []
 
@@ -392,6 +441,7 @@ def main():
         join_checks()
         change_mark_checks()
         late_answer_checks()
+        regraded_copy_checks()
         client_checks()
     finally:
         shutil.rmtree(work, ignore_errors=True)
