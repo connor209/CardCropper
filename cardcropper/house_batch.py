@@ -349,6 +349,10 @@ def merge_job(batch, job, grades=None, printings=None):
             keep.update(condition=f["condition"], graded=False)
             if f["condition"] != old.get("condition"):
                 keep = _drop_comps(keep)
+        if old.get("follows") and (keep["condition"], keep["variant"]) != (
+                old.get("condition"), old.get("variant")):
+            # Its price was set for the copy it followed: a different card now.
+            keep.update(price=None, price_source=None, follows="")
         rows.append(keep)
     gone = sorted(set(by_sku) - {f["sku"] for f in fresh})
     batch = dict(batch, rows=link_copies(rows), updated=_now())
@@ -435,6 +439,71 @@ def card_for_row(r, settings):
             "current_price": pounds(r["current"]),
             "any_language": bool(settings.get("any_language")),
             "overseas": bool(settings.get("overseas"))}
+
+
+# ------------------------------------------------------------------ the same card in several batches
+
+#: What a card takes from the copy it follows. Its own batch's file holds it
+#: all, so that batch can still be opened, written and pushed on its own.
+FOLLOWED = ("comps", "price", "price_source", "picks", "picks_price", "checked_at")
+
+
+def _question(r, settings):
+    """What Comp Finder is asked about a row: two rows asking the same thing get one answer."""
+    card = card_for_row(r, settings)
+    return tuple(str(v).strip().lower() for k, v in card.items() if k not in ("sku", "current_price"))
+
+
+def link_across(batches, was=None):
+    """
+    {sku: the sku it follows} for cards Comp Finder would be asked about twice,
+    among batches open together. A copy already priced leads, so nothing is
+    asked again; a leader in `was` (the last answer) stays one. Two you have
+    priced differently are left apart, as is a card already listed.
+    """
+    groups, leads = {}, set((was or {}).values())
+    for b in batches:
+        for r in b["rows"]:
+            if needs_price(r) and not r.get("listed") and r.get("name") and r.get("number"):
+                groups.setdefault(_question(r, b["settings"]), []).append(r)
+
+    def decided(r):
+        return r.get("price") is not None and (r.get("price_source") in ("typed", "picks")
+                                               or bool(r.get("checked_at")))
+    out = {}
+    for rows in groups.values():
+        lead = min(rows, key=lambda r: (not decided(r), r["sku"] not in leads, r.get("comps") is None))
+        for r in rows:
+            if r is not lead and not (decided(r) and r["price"] != lead["price"]):
+                out[r["sku"]] = lead["sku"]
+    return out
+
+
+def follow(batch, twins, by_sku):
+    """`batch` with each row in `twins` holding what the row it follows has (`by_sku`, any batch's)."""
+    rows = []
+    for r in batch["rows"]:
+        lead = by_sku.get(twins.get(r["sku"]))
+        if lead is not None:
+            has = dict({k: lead.get(k) for k in FOLLOWED}, follows=lead["sku"])
+            if any(r.get(k) != v for k, v in has.items()):
+                r = dict(r, **has)
+        rows.append(r)
+    if all(a is b for a, b in zip(rows, batch["rows"])):
+        return batch
+    return dict(batch, rows=rows, updated=_now())
+
+
+def as_copies(rows, twins):
+    """Rows as one list shows them: a card in `twins`, and its own copies, are copies of the one it follows."""
+    out = []
+    for r in rows:
+        if r["sku"] in twins:
+            r = dict(r, copy_of=twins[r["sku"]], **dict.fromkeys(FOLLOWED))
+        elif r.get("copy_of") in twins:
+            r = dict(r, copy_of=twins[r["copy_of"]])
+        out.append(r)
+    return out
 
 
 def sale_id(s):
@@ -679,7 +748,7 @@ def set_price(batch, sku, p):
     if lead is None:
         return batch
     return _map(batch, {lead["sku"]},
-                lambda r: dict(r, price=p, price_source="typed" if p is not None else None))
+                lambda r: dict(r, price=p, price_source="typed" if p is not None else None, follows=""))
 
 
 def mark_checked(batch, skus, on=True):

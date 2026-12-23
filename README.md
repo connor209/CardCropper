@@ -873,6 +873,11 @@ Then work the list, card by card or in bulk:
   price in the change file (a price typed on a copy goes on the first). A card
   your grade or printing changes leaves that listing: it is priced on its own,
   or with the copies changed the same way.
+- **The same card in several open batches** (same card, printing, condition and
+  title) is priced and checked once. The rest show "Another copy" and take its
+  price, and each batch's own files hold it, so any of them can be opened or
+  pushed alone. Two you had already priced differently are left as they are,
+  and a card already listed is never joined up.
 - **HOLD** — a card on HOLD (by grade, or on the Variants page) sends nothing:
   no price, condition or printing. The change file's summary names it. It does
   not stop you listing it on CardUploader, so leave it out there.
@@ -1529,7 +1534,9 @@ the listing rules), the prices and the variant switches into
 shows the diff, applies only on a click, a few cards a second, stops at the
 first error, waits for eBay sync on listed cards and re-reads to verify.
 Several change files, or `push-together.json`, are shown as one diff and
-applied batch by batch; a problem in one and the rest are not begun. See
+applied batch by batch; a problem in one and the rest are not begun. Then
+**Add to automatic inventory…** lists the batches on eBay, after a review and
+leaving out every card on HOLD. See
 [extension/README.md](extension/README.md).
 
 ## From the command line

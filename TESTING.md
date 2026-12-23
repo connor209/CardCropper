@@ -59,6 +59,8 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] 👍 / 👎 say they were kept.
 - [ ] Selected ▾ edits only the selected rows on screen.
 - [ ] Two copies of a card, one graded NM and one HP: each is priced on its own.
+- [ ] The same card in two batches opened together: one to price and check, the
+      other "Another copy", and both change files have the price.
 - [ ] A card on HOLD shows On HOLD, and the change file's summary names it as not sent.
 - [ ] NM at £15+: Home counts it; Show → NM £15+, Selected → Checked in hand clears it.
 - [ ] Open a batch graded on the other computer: it warns before opening.
@@ -69,6 +71,9 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Grade by eye… from there runs from one batch into the next; Ctrl+Z goes back over the join.
 - [ ] Grade a card while pricing runs: it is priced again at the new condition afterwards.
 - [ ] Write change file, then pick `push-together.json` in the extension (0.1.8 — reload it): totals at the top, a box per batch, a line per card; untick a batch and Apply leaves it out. **First time: small batches, and check them in CardUploader before a big run.**
+
+- [ ] After Apply, **Add to automatic inventory…** (extension 0.1.11): the cards on HOLD are named and not in the count; the total looks right. **First time: one small batch, and check Automatic Inventory and eBay before doing several.**
+- [ ] A batch with every card listed shows as listed on Previous Batches; one with a HOLD card does not.
 
 ## 3c. Stream labels
 - [ ] Pick a graded job: every graded card is listed; HOLD cards say so; the preview looks like the labels you print now.

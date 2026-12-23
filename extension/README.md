@@ -69,6 +69,33 @@ no longer matches its diff. An error, or a card that does not read back as
 sent, ends the run: the batches after it are not begun, and are named. Picking
 the file again carries on — cards already done are refused as already changed.
 
+**Add to automatic inventory.** After Apply, or for batches ticked in the
+batch list, **Add to automatic inventory…** does what CardUploader's Add to
+inventory does for eBay fixed price, several batches in one go:
+1. Each batch is read, and CardUploader's own preview
+   (`POST /inventory/platforms/preview`) says what would happen. Nothing is
+   sent yet.
+2. The review shows each batch's cards and total. Cards on **HOLD** in
+   CardCropper, sold, already listed, with no price, or already linked to an
+   eBay listing are never sent. Cards CardCropper held back for another reason
+   (not graded, not priced, Check first) go only if you tick them.
+3. HOLD comes from the batch's change file, kept in this browser when you pick
+   it. A batch without one, or whose prices, conditions or variants are not as
+   the change file has them, starts unticked and says why. A HOLD set after the
+   change file was written is not known: write and pick it again.
+4. **Combine identical cards**, and the price from which a card gets its own
+   listing, start as you last chose them on CardUploader.
+5. **Add**, then **Yes**, sends `POST /inventory/platforms` one batch at a time,
+   each read again first and not sent if it has changed. With **Go live on
+   add** on, that lists them on eBay at once. Anything unexpected stops the
+   run and is never sent again: look in Automatic Inventory first.
+6. A batch is marked listed (`POST /listings/mark-listed`) only once every
+   unsold card in it is listed, because that mark lists every card in the
+   batch. The batches as they now are go to Downloads for **Collect from
+   Downloads**.
+
+Only eBay is added; other platforms are left as they are.
+
 Only the SKUs in the change file are touched. A condition or variant change
 carries the TCGplayer SKU for the new variant × condition (from the card's
 `skus[]`) and the current title with only the variant words and/or the

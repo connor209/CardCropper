@@ -17,6 +17,9 @@
  *    then wait for eBay sync on listed cards, re-read, and report mismatches.
  *    Several change files (or CardCropper's push-together.json) are shown as
  *    one diff and applied batch by batch; a problem in one ends the run.
+ *  - Add several batches to Automatic Inventory on eBay: CardUploader's own
+ *    preview first (POST /inventory/platforms/preview), cards on HOLD never,
+ *    and only on a second click POST /inventory/platforms, batch by batch.
  */
 (function () {
   "use strict";
@@ -177,7 +180,7 @@
       </div>
       <div id="diff"></div>
       <details class="box" id="many" style="margin-top:10px">
-        <summary>Save several batches</summary>
+        <summary>Several batches: save, or add to automatic inventory</summary>
         <div>
           <div class="row">
             <input type="text" id="find" placeholder="Find: PD, PJ, OM" aria-label="Find batches" style="flex:1;width:auto;margin:0">
@@ -189,6 +192,7 @@
           <div class="jobs" id="jobs" hidden></div>
           <div class="row">
             <button class="go" id="saveMany" disabled>Save job data</button>
+            <button id="addMany" disabled>Add to automatic inventory…</button>
             <span class="muted small" id="manySay" role="status" style="flex:1"></span>
           </div>
         </div>
@@ -291,7 +295,7 @@
     const n = ticked().length;
     for (const j of jobs || []) { j.row.classList.toggle("on", j.tick.checked); j.tick.disabled = working; }
     $("saveMany").textContent = n ? `Save job data for ${count(n, "batch", "batches")}` : "Save job data";
-    $("saveMany").disabled = working || !n;
+    $("saveMany").disabled = $("addMany").disabled = working || !n;
     for (const id of ["relist", "tickShown", "untick"]) $(id).disabled = working;
   }
 
@@ -405,6 +409,7 @@
     $("picked").textContent = `Reading ${picked.map((f) => f.name).join(", ")}…`;
     try {
       const files = P.changeFiles(await Promise.all(picked.map(async (f) => JSON.parse(await f.text()))));
+      files.forEach(remember);
       if (files.length === 1) {
         const id = files[0].jobId || $("job").value.trim();
         if (!id) throw new Error("the change file has no jobId and none is entered above");
@@ -559,6 +564,7 @@
     if (live) tile(live, "live on eBay", "live");
     if (refused) tile(refused, "not sent", "no");
     $("act").innerHTML = "";
+    if (!cards && pending.length && !pending.some((b) => b.plan.items.length)) $("act").append(addButton(pending));
     if (!cards) return say(pending.some((b) => b.plan.items.length) ? "Tick a batch to send it." : "Nothing to apply.");
     say(live ? `${count(live, "card is", "cards are")} live: applying changes your eBay listings.`
       : "None of these cards is live on eBay yet.");
@@ -643,6 +649,7 @@
       offerReceipt(save);
     }
     if (sent) offerReload();
+    if (!stopped && sent) $("act").prepend(addButton(pending.filter((b) => todo.includes(b) || !b.plan.items.length)));
   }
 
   /** Send one batch, wait for eBay, read it back: { sent, ok, synced, why }. `onSent(n)` as cards go. */
@@ -702,6 +709,291 @@
     const b = el("button", "", "Reload page");
     b.onclick = () => location.reload();
     $("act").append(el("span", "warn small", "This page still shows the OLD values: reload before editing here."), b);
+  }
+
+  // ------------------------------------------------------------ add to Automatic Inventory
+
+  // What CardCropper said of each batch in its last change file: which cards
+  // are on HOLD or not priced. Kept in this browser, the newest 80 batches.
+  const KEEP = "cardcropper-batches";
+  const kept = () => { try { return JSON.parse(localStorage.getItem(KEEP)) || {}; } catch { return {}; } };
+  function remember(change) {
+    const rec = P.record(change);
+    if (!rec) return;
+    const all = kept();
+    if (all[change.jobId] && all[change.jobId].at > rec.at) return;      // an older file, picked again
+    all[change.jobId] = rec;
+    const newest = Object.entries(all).sort((a, b) => (a[1].at < b[1].at ? 1 : -1)).slice(0, 80);
+    try { localStorage.setItem(KEEP, JSON.stringify(Object.fromEntries(newest))); }
+    catch { log("could not keep which cards are on HOLD: adding these to automatic inventory will warn you", "warn"); }
+  }
+
+  let placing = null;      // { batches, set, combine, threshold } while its review is on screen
+  const goes = (b) => (b.cards || []).filter((c) => c.state === "in" || (c.state === "ask" && b.ask));
+  const picked = () => placing.batches.filter((b) => b.on && goes(b).length);
+  const worth = (list) => list.reduce((s, c) => s + c.price, 0);
+
+  function addButton(batches) {
+    const list = batches.map((b) => ({ id: b.id, name: b.name }));
+    const b = el("button", "", "Add to automatic inventory…");
+    b.onclick = () => startPlacing(list);
+    return b;
+  }
+
+  $("addMany").onclick = () => startPlacing(ticked().map((j) => ({ id: j.id, name: j.name })));
+
+  function hold(on) { working = on; manyTotals(); busy(on); }
+
+  async function startPlacing(list) {
+    if (working || !list.length) return;
+    pending = [];
+    placing = null;
+    $("diff").innerHTML = "";
+    $("act").innerHTML = "";
+    $("log").textContent = "";
+    $("logBox").hidden = true;
+    $("bar").hidden = true;
+    $("foot").hidden = false;
+    $("many").open = $("tools").open = false;
+    hold(true);
+    try {
+      say("Reading your settings…");
+      const set = P.placementSettings(await api("GET", "/user/settings"));
+      const recs = kept();
+      const batches = [];
+      for (const [i, j] of list.entries()) {
+        say(`Reading ${j.name} (${i + 1} of ${list.length}). Nothing is sent yet.`);
+        const b = { ...j, rec: recs[j.id] || null, ask: false, on: false };
+        try {
+          if (i) await sleep(300);
+          Object.assign(b, P.placement(await api("GET", `/jobs/${j.id}/data`), b.rec));
+          b.base = b.cards;
+        } catch (e) { b.error = e.message; }
+        batches.push(b);
+      }
+      placing = { batches, set, combine: set.combine, threshold: set.threshold };
+      await previewAll();
+      for (const b of batches) b.on = !b.error && !b.notes.length && goes(b).length > 0;
+      showPlacing();
+    } catch (e) { placing = null; say(`Nothing was sent. ${e.message}`, "warn"); }
+    hold(false);
+  }
+
+  /** CardUploader's own answer to what adding each batch would do. Changes nothing there. */
+  async function previewAll() {
+    const targets = P.placementTargets(placing.combine, placing.threshold);
+    for (const b of placing.batches) {
+      if (!b.base) continue;
+      const ids = b.base.filter((c) => c.state !== "out").map((c) => c.id);
+      say(`Asking CardUploader what adding ${b.name} would do…`);
+      try {
+        b.cards = ids.length ? P.withPreview(b.base, await api("POST", "/inventory/platforms/preview", { inventoryIds: ids, targets })) : b.base;
+        b.error = "";
+      } catch (e) { b.error = e.message; b.cards = []; b.on = false; }
+    }
+  }
+
+  function showPlacing() {
+    const d = $("diff");
+    d.innerHTML = "";
+    d.append(el("div", "tiles"));
+    const both = el("input");
+    both.type = "checkbox";
+    both.checked = placing.combine;
+    const from = el("input");
+    from.type = "text";
+    from.inputMode = "decimal";
+    from.value = placing.threshold || "";
+    from.placeholder = "no limit";
+    from.disabled = !placing.combine;
+    from.style.cssText = "width:80px;margin:0";
+    from.setAttribute("aria-label", "Cards at or above this price get their own listing");
+    const again = async () => {
+      const t = from.value.trim().replace(/^£/, "");
+      if (t && !(Number(t) > 0)) { from.value = placing.threshold || ""; return say(`${t} is not a price.`, "warn"); }
+      placing.combine = both.checked;
+      placing.threshold = t ? Number(t) : null;
+      hold(true);
+      both.disabled = from.disabled = true;
+      $("act").innerHTML = "";
+      await previewAll();
+      hold(false);
+      showPlacing();
+    };
+    both.onchange = again;
+    from.onchange = again;
+    d.append(el("div", "row", null, el("label", "", null, both, " Combine identical cards"),
+                el("label", "", null, "Own listing from £ ", from),
+                el("span", "muted small", placing.set.remembered ? "As you chose last time on CardUploader." : "Check these: CardUploader has no last choice of yours for eBay.")));
+    d.append(el("div", "", null));
+    d.lastChild.style.height = "10px";
+    for (const b of placing.batches) d.append(placeBox(b));
+    placeTotals();
+  }
+
+  function placeBox(b) {
+    b.box = el("section", "batch");
+    b.tick = el("input");
+    b.tick.type = "checkbox";
+    b.tick.setAttribute("aria-label", `Include ${b.name}`);
+    b.pill = el("span", "pill");
+    const sum = el("div", "muted small");
+    const list = el("div", "cards");
+    const fold = el("button", "fold");
+    b.fold = (shut) => { list.hidden = shut; fold.textContent = shut ? "Show cards" : "Hide cards"; fold.setAttribute("aria-expanded", String(!shut)); };
+    fold.onclick = () => b.fold(!list.hidden);
+    const row = (c, right) => el("div", "card", null, el("span", "sku", c.sku), el("div", "title", c.title), el("div", "muted small", right));
+    b.draw = () => {
+      const go = goes(b);
+      b.tick.checked = b.on = b.on && go.length > 0;
+      b.tick.disabled = !go.length;
+      b.box.classList.toggle("left", !b.on);
+      sum.textContent = b.error ? "" : `${count(go.length, "card")} to add · £${worth(go).toFixed(2)}`
+        + (b.rec ? ` · change file of ${b.rec.at.slice(0, 16).replace("T", " ")}` : "");
+      setPill(b, b.error ? "Cannot be read" : !go.length ? "Nothing to add" : b.on ? "Ready" : "Left out", b.error ? "bad" : "");
+      list.innerHTML = "";
+      const out = (b.cards || []).filter((c) => c.state === "out");
+      const ask = (b.cards || []).filter((c) => c.state === "ask");
+      if (out.length) list.append(el("div", "sub no", `Not added (${out.length})`), ...out.map((c) => row(c, c.why)));
+      if (ask.length) {
+        const also = el("input");
+        also.type = "checkbox";
+        also.checked = b.ask;
+        also.onchange = () => { b.ask = also.checked; if (b.ask && !b.notes.length) b.on = true; b.draw(); placeTotals(); };
+        list.append(el("label", "sub live", null, also, ` CardCropper held back ${count(ask.length, "card")}. Tick to add at CardUploader's price and condition.`), ...ask.map((c) => row(c, `${c.why} · ${c.condition} · ${pounds(c.price)}`)));
+        list.lastChild.parentNode.querySelector("label.sub").style.display = "block";
+      }
+      const going = go.filter((c) => c.state === "in");
+      if (going.length) list.append(el("div", "sub", `To add (${going.length})`), ...going.map((c) => row(c, `${c.condition} · ${pounds(c.price)}${c.combined ? " · combined" : ""}`)));
+    };
+    b.tick.onchange = () => { b.on = b.tick.checked; b.draw(); placeTotals(); };
+    b.box.append(el("div", "bhead", null, b.tick, el("div", "bsum", null, el("div", "bname", b.name), sum), b.pill, fold));
+    for (const n of [b.error, ...(b.notes || [])].filter(Boolean)) b.box.append(el("div", "sub no", n));
+    if (b.inHand && b.inHand.length) b.box.append(el("div", "sub live", `NM at £15 or more, not marked checked in hand: ${P.some(b.inHand)}`));
+    b.box.append(list);
+    b.draw();
+    const held = (b.cards || []).filter((c) => c.why === "on HOLD").map((c) => c.sku);
+    if (held.length) b.box.insertBefore(el("div", "sub", `On HOLD, will not be added: ${P.some(held, 20)}`), list);
+    b.fold(placing.batches.length > 1);
+    return b.box;
+  }
+
+  function placeTotals() {
+    const on = picked();
+    const cards = on.flatMap(goes);
+    const tiles = $("diff").querySelector(".tiles");
+    tiles.innerHTML = "";
+    const tile = (value, label, cls = "") => tiles.append(el("div", `tile ${cls}`, null, el("b", "", value), el("span", "muted small", label)));
+    tile(on.length, on.length === 1 ? "batch" : "batches");
+    tile(cards.length, "cards to add", placing.set.goLive ? "live" : "");
+    tile(`£${worth(cards).toFixed(2)}`, "total price");
+    const left = placing.batches.reduce((s, b) => s + (b.cards || []).filter((c) => c.state === "ask" ? !b.ask : c.state === "out").length, 0);
+    if (left) tile(left, "not added", "no");
+    $("act").innerHTML = "";
+    if (!cards.length) return say("Nothing is ticked to add.");
+    const what = `${count(cards.length, "card")} in ${count(on.length, "batch", "batches")}`;
+    say(placing.set.goLive ? "Go live on add is ON in CardUploader: these are listed on eBay straight away."
+      : "Go live on add is off in CardUploader: these wait as Not listed until you mark them Listed.");
+    const go = el("button", "go", `Add ${what}…`);
+    go.onclick = () => {
+      $("act").innerHTML = "";
+      say(placing.set.goLive ? `This lists ${what} on eBay now, £${worth(cards).toFixed(2)} in all. Go ahead?` : `Add ${what} to automatic inventory?`, "warn");
+      const yes = el("button", "go", placing.set.goLive ? "Yes, list them on eBay" : "Yes, add them");
+      const no = el("button", "", "Cancel");
+      no.onclick = placeTotals;
+      yes.onclick = () => { $("act").innerHTML = ""; placeAll(picked()); };
+      $("act").append(no, yes);
+    };
+    $("act").append(go);
+  }
+
+  const asShown = (list) => JSON.stringify(list.map((c) => [c.id, c.title, c.price, c.condition, c.variant]));
+
+  // One batch after another; anything unexpected ends the run. A request that
+  // fails is never sent again: CardUploader may have acted on it.
+  async function placeAll(todo) {
+    const { set, combine, threshold } = placing;
+    const all = todo.reduce((s, b) => s + goes(b).length, 0);
+    const jobsNow = [];
+    let added = 0;
+    let stopped = "";
+    const told = [];
+    hold(true);
+    for (const x of $("diff").querySelectorAll("input")) x.disabled = true;
+    for (const b of todo) setPill(b, "Waiting");
+    progress(0, all);
+    for (const [i, b] of todo.entries()) {
+      const cards = goes(b);
+      say(`Adding ${b.name} (${i + 1} of ${todo.length}). Keep this tab open.`);
+      setPill(b, "Adding", "run");
+      let sent = false;
+      try {
+        if (P.placementSettings(await api("GET", "/user/settings")).goLive !== set.goLive) throw new Error("Go live on add was changed since you looked, so nothing was sent for it");
+        const now = new Map(P.placement(await api("GET", `/jobs/${b.id}/data`), b.rec).cards.map((c) => [c.id, c]));
+        const same = cards.map((c) => now.get(c.id)).filter((c) => c && c.state !== "out");
+        if (asShown(same) !== asShown(cards)) throw new Error("it has changed in CardUploader since you looked, so nothing was sent for it");
+        sent = true;
+        const r = P.placementResult(await api("POST", "/inventory/platforms", { inventoryIds: cards.map((c) => c.id), targets: P.placementTargets(combine, threshold) }), cards.length);
+        added += r.added;
+        log(`${b.name}: ${r.added} of ${cards.length} added`);
+        for (const [why, n] of Object.entries(r.refused)) told.push(`${b.name}: ${n} not added, ${why}`);
+        if (r.noFreeCopy) told.push(`${b.name}: ${n1(r.noFreeCopy)} not for sale yet, held by an order or quantity 0`);
+        if (r.notLive) told.push(`${b.name}: ${n1(r.notLive)} added but not listed yet: mark them Listed on CardUploader`);
+        if (r.login) throw new Error("eBay refused CardUploader's sign-in: reconnect it in Configuration > eBay");
+        const end = await settle(b, cards, set.goLive);
+        if (end.job) jobsNow.push({ ...end.job, jobId: end.job.jobId || b.id, jobName: b.name });
+        if (end.say) told.push(`${b.name}: ${end.say}`);
+        setPill(b, r.added < cards.length ? `Added ${r.added} of ${cards.length}` : end.marked ? "Added, batch marked listed ✓" : "Added ✓", r.added < cards.length ? "live" : "ok");
+      } catch (e) {
+        stopped = `${b.name}: ${e.message}` + (sent ? ". Some of its cards may have been added: look in Automatic Inventory before trying it again" : "");
+        setPill(b, "Stopped", "bad");
+        todo.slice(i + 1).forEach((x) => setPill(x, "Not begun"));
+        log(`STOPPED: ${stopped}`, "warn");
+        if (i + 1 < todo.length) log(`not begun: ${todo.slice(i + 1).map((x) => x.name).join(", ")}`, "warn");
+        break;
+      }
+      progress(added, all);
+    }
+    progress(stopped ? added : all, all, stopped);
+    told.forEach((t) => log(t, "warn"));
+    if (stopped) say(`Stopped after ${count(added, "card")}. ${stopped}`, "warn");
+    else say(`${count(added, "card")} added.${set.goLive ? " eBay takes a few minutes: Automatic Inventory shows each listing's state." : ""}${told.length ? " See the log for what was not." : ""}`, told.length ? "warn" : "ok");
+    hold(false);
+    if (jobsNow.length) {
+      const save = () => download(`carduploader-jobs-listed-${jobsNow.length === 1 ? jobsNow[0].jobName.replace(/[^\w-]+/g, "_") : `${jobsNow.length}-batches`}.json`, { kind: "cardcropper-jobs", jobs: jobsNow });
+      save();
+      log("saved the batches as they now are to Downloads. In CardCropper: Batches → Collect from Downloads", "ok");
+      offerReceipt(save);
+    }
+    if (added) offerReload();
+    placing = null;
+  }
+
+  const n1 = (n) => count(n, "card");
+
+  /**
+   * Read a batch back and, when every unsold card in it is listed, mark the
+   * batch itself listed, as its tick on Previous Batches does. That tick lists
+   * EVERY card, so it is never touched while one is left out.
+   */
+  async function settle(b, cards, goLive) {
+    let job = null;
+    const ids = new Set(cards.map((c) => c.id));
+    try {
+      for (let i = 0; i < 5; i++) {
+        await sleep(2000);
+        job = await api("GET", `/jobs/${b.id}/data`);
+        if (!goLive || P.cards(job).every((c) => !ids.has(String(c.inventoryId)) || c.status === "listed" || c.status === "sold")) break;
+      }
+      if (!goLive) return { job };
+      const not = P.cards(job).filter((c) => c.status !== "listed" && c.status !== "sold");
+      if (not.length) return { job, say: `not marked as listed, ${n1(not.length)} in it not listed (${P.some(not.map((c) => c.sku))})` };
+      const would = await api("POST", "/listings/mark-listed/count", { jobId: b.id, listed: true });
+      // It could only bring back a sold card: every other one is listed already.
+      if (P.cards(job).some((c) => c.status === "sold") && (would.capped || would.liveTotal !== 0)) return { job, say: "not marked as listed: CardUploader says that would list more cards. Mark it yourself on Previous Batches" };
+      await api("POST", "/listings/mark-listed", { jobId: b.id, listed: true });
+      return { job, marked: true };
+    } catch (e) { return { job, say: `added, but could not check it or mark it listed: ${e.message}` }; }
   }
 
   async function waitForSync(ids) {

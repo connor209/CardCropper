@@ -427,6 +427,24 @@ def variant_and_report_checks(work):
                                       "pokemon", changes + vc, "pokemon english")
     data = json.load(open(path, encoding="utf-8"))
     check(data["kind"] == "cardcropper-changes" and len(data["changes"]) == 3, "change file")
+    check("leftOut" not in data, "a file that knows of no cards held back must not say there are none")
+
+    # What the extension reads before it lists a batch: HOLD, not graded, not priced.
+    from cardcropper import cli_ops
+    job_path = os.path.join(work, "job-HB.json")
+    with open(job_path, "w", encoding="utf-8") as fh:
+        json.dump({"jobId": "job-hb", "jobName": "HB", "settings": {"tcg": "pokemon english"},
+                   "results": {"cards": [{"sku": f"HB{i}", "inventoryId": f"i{i}", "title": "Pikachu 1/9 NM",
+                                          "condition": "NM", "price": "1.99", "variant": "Normal"}
+                                         for i in (1, 2, 3)]}}, fh)
+    grades = os.path.join(work, "grades-HB.csv")
+    with open(grades, "w", encoding="utf-8") as fh:
+        fh.write("sku,grade\nHB1,NM\nHB2,HOLD\n")
+    out = os.path.join(work, "changes-HB.json")
+    check(cli_ops.changes_cmd([job_path, "--grades", grades, "--out", out]) == 0, "changes")
+    left = {x["sku"]: (x["why"], x["hold"]) for x in json.load(open(out, encoding="utf-8"))["leftOut"]}
+    check(left == {"HB1": ("not priced in CardCropper", False), "HB2": ("HOLD", True),
+                   "HB3": ("not graded", False)}, left)
 
 
 def main():

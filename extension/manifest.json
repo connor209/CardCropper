@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CardCropper for CardUploader",
-  "version": "0.1.10",
-  "description": "Apply CardCropper change files (price, condition, variant) to your own CardUploader batches, after a diff and a click.",
+  "version": "0.1.11",
+  "description": "Apply CardCropper change files (price, condition, variant) to your own CardUploader batches, and add them to automatic inventory, after a review and a click.",
   "action": {
     "default_title": "CardCropper"
   },

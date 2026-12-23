@@ -369,12 +369,13 @@ def changes_cmd(argv):
     job, job_id, name = _load_job(a.job)
     tag = name or job_id or "job"
     game = carduploader_api.game_of_tcg(variants.job_tcg(job))
-    changes, on_hold = [], set()
+    changes, on_hold, kept_back, due = [], set(), {}, []
     if a.grades:
         _, capped, _ = audits.nm_status(audits.read_audits(p["audits"]), game)
         final = {s: g for s, (g, _, _) in grading.final_grades(grading.read_grades(a.grades)).items()}
         cc, holds = report.condition_changes(job, final, game, capped)
         on_hold |= {s for s, g in final.items() if g == grading.HOLD}
+        kept_back.update(holds)
         changes += cc
         print(f"{len(cc)} condition change(s); {len(holds)} card(s) not graded or held")
     if a.price_batch:
@@ -382,6 +383,7 @@ def changes_cmd(argv):
         pb = house_batch.load(a.price_batch)
         pc, held = house_batch.price_changes(pb)
         changes += pc
+        kept_back.update({s: why for s, why in held if s not in kept_back})
         print(f"{len(pc)} price change(s) from Price batches; {len(held)} card(s) held")
         for sku, why in held[:12]:
             print(f"  held {sku}: {why}")
@@ -398,12 +400,14 @@ def changes_cmd(argv):
         tp = report.read_csv(os.path.join(a.pricing, f"terapeak-{tag}.csv"))
         pc, not_applied = report.price_changes(priced, tp, job)
         changes += pc
+        kept_back.update({s: why for s, why in not_applied if s not in kept_back})
         print(f"{len(pc)} price change(s); {len(not_applied)} recommendation(s) not applied")
     if a.variants:
         vc, holds, undecided = variants.queue_changes(variants.read_queue(a.variants))
         changes += vc
         print(f"{len(vc)} variant switch(es); {len(holds)} held; {len(undecided)} undecided")
         on_hold |= {s for s, _ in holds}
+        kept_back.update({s: "printing not decided" for s in undecided if s not in kept_back})
         if undecided:
             print("  undecided: " + ", ".join(undecided))
     # HOLD, by grade or on the Variants page, holds the whole card: not its
@@ -413,7 +417,15 @@ def changes_cmd(argv):
         print("On HOLD, nothing sent (do not list these): "
               + ", ".join(sorted(on_hold, key=batches.batch.natural_key)))
     out = a.out or os.path.join(os.path.dirname(os.path.abspath(a.job)), f"changes-{tag}.json")
-    variants.write_change_file(out, job_id, name, game, changes, variants.job_tcg(job))
+    if not a.price_batch and not (a.pricing and os.path.exists(
+            os.path.join(a.pricing, f"priced-{tag}.json"))):
+        kept_back = {**{c.get("sku", ""): "not priced in CardCropper"
+                        for c in variants.job_cards(job)}, **kept_back}
+    kept_back.update(dict.fromkeys(on_hold, "HOLD"))
+    variants.write_change_file(out, job_id, name, game, changes, variants.job_tcg(job),
+                               left_out=sorted(kept_back.items(),
+                                               key=lambda x: batches.batch.natural_key(x[0])),
+                               in_hand=[s for s in due if s not in on_hold])
     listed = sum(1 for c in changes if c["listed"])
     print(f"{len(changes)} change(s) -> {out}" + (f" ({listed} on LISTED cards — these "
                                                    "push to eBay)" if listed else ""))
