@@ -88,34 +88,105 @@
   shadow.innerHTML = `
   <style>
     :host { all: initial }
-    .p { font: 13px/1.4 system-ui, sans-serif; color: #111; background: #fff; width: 560px;
-         max-height: 86vh; overflow: auto; border: 1px solid #999; border-radius: 8px;
-         box-shadow: 0 6px 24px rgba(0,0,0,.25); padding: 12px }
-    h2 { font-size: 15px; margin: 0 0 8px }
-    h3 { font-size: 13px; margin: 12px 0 4px }
-    input[type=text] { width: 100%; box-sizing: border-box; padding: 4px }
-    button { margin: 4px 4px 0 0; padding: 4px 10px; cursor: pointer }
-    button.go { background: #1a7f37; color: #fff; border: 0; border-radius: 4px }
-    table { border-collapse: collapse; width: 100%; font-size: 12px }
-    td, th { border-bottom: 1px solid #eee; padding: 2px 4px; text-align: left; vertical-align: top }
-    .warn { color: #b3261e } .ok { color: #1a7f37 } .muted { color: #666 }
-    pre { white-space: pre-wrap; font-size: 12px; background: #f6f6f6; padding: 6px; margin: 6px 0 0 }
-    .x { float: right; border: 0; background: none; font-size: 16px }
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    .p { font: 13px/1.45 system-ui, sans-serif; color: #1b2130; background: #f5f6f9;
+         width: min(780px, calc(100vw - 24px)); max-height: calc(100vh - 24px); display: flex;
+         flex-direction: column; border: 1px solid #c9ced9; border-radius: 10px; overflow: hidden;
+         box-shadow: 0 10px 36px rgba(20,28,50,.28) }
+    .top { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: #fff;
+           border-bottom: 1px solid #e3e6ed }
+    h2 { font-size: 15px; margin: 0; flex: 1 }
+    .body { overflow: auto; padding: 12px 14px; flex: 1; min-height: 0 }
+    .foot { padding: 10px 14px; background: #fff; border-top: 1px solid #e3e6ed }
+    .muted { color: #636b7d } .small { font-size: 12px; font-weight: normal }
+    button, .pick { font: inherit; padding: 6px 12px; cursor: pointer; background: #fff; color: #1b2130;
+             border: 1px solid #c9ced9; border-radius: 6px }
+    button:hover, .pick:hover { background: #eef1f7 }
+    button:disabled { opacity: .55; cursor: default }
+    button:focus-visible, input:focus-visible, summary:focus-visible, .pick:focus-within { outline: 2px solid #3451c7; outline-offset: 1px }
+    button.go { background: #1a7f37; border-color: #1a7f37; color: #fff; font-weight: 600; padding: 8px 18px }
+    button.go:hover { background: #16692e }
+    .x { border: 0; font-size: 18px; line-height: 1; padding: 4px 8px }
+    .pick { display: inline-block; background: #3451c7; border-color: #3451c7; color: #fff; font-weight: 600 }
+    .pick:hover { background: #2a43a8 }
+    .pick.off { opacity: .55; pointer-events: none }
+    #file { position: absolute; width: 1px; height: 1px; opacity: 0 }
+    input[type=text] { font: inherit; width: 100%; padding: 6px 8px; margin: 2px 0 8px;
+                       border: 1px solid #c9ced9; border-radius: 6px }
+    details.box, .batch { background: #fff; border: 1px solid #e0e4ec; border-radius: 8px; margin-bottom: 10px }
+    details.box > summary { padding: 8px 12px; cursor: pointer; font-weight: 600 }
+    details.box > div { padding: 0 12px 12px }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+    .tiles { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 }
+    .tile { background: #fff; border: 1px solid #e0e4ec; border-radius: 8px; padding: 8px;
+            flex: 1 0 auto; min-width: 70px; white-space: nowrap }
+    .tile b { display: block; font-size: 17px; white-space: nowrap; line-height: 1.2; font-variant-numeric: tabular-nums }
+    .tile.live { background: #fff4e5; border-color: #f1c98b }
+    .tile.no { background: #fdecea; border-color: #f0b4ae }
+    .seg { display: inline-flex; border: 1px solid #c9ced9; border-radius: 6px; overflow: hidden; margin-bottom: 10px }
+    .seg button { border: 0; border-radius: 0; padding: 5px 12px }
+    .seg button[aria-pressed=true] { background: #1b2130; color: #fff }
+    .bhead { display: flex; align-items: center; gap: 10px; padding: 10px 12px }
+    .bhead input { width: 16px; height: 16px; margin: 0 }
+    .bname { font-size: 14px; font-weight: 700 }
+    .bsum { flex: 1; min-width: 0 }
+    .batch.left .bsum, .batch.left .cards { opacity: .45 }
+    .fold { padding: 3px 9px; font-size: 12px }
+    .pill { font-size: 11px; font-weight: 600; border-radius: 99px; padding: 2px 9px; white-space: nowrap;
+            background: #e8ebf2; color: #434b5e }
+    .pill.run { background: #dfe6ff; color: #2a43a8 } .pill.ok { background: #dcf3e2; color: #14632b }
+    .pill.bad { background: #fbdcd8; color: #9c1f17 } .pill.live { background: #ffe2b8; color: #7a4600 }
+    .sub { padding: 6px 12px; font-size: 12px; font-weight: 600; border-top: 1px solid #e9ecf2; background: #fafbfd }
+    .sub.live { background: #fff4e5; color: #7a4600 } .sub.no { background: #fdecea; color: #9c1f17 }
+    .card { display: grid; grid-template-columns: 74px minmax(0, 1fr) auto; gap: 10px; align-items: center;
+            padding: 7px 12px; border-top: 1px solid #f0f2f6 }
+    .sku { font-weight: 600; overflow-wrap: anywhere }
+    .title { overflow-wrap: anywhere }
+    .chg { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 380px }
+    .c { background: #eef1f7; border-radius: 6px; padding: 2px 8px; white-space: nowrap; font-variant-numeric: tabular-nums }
+    .c s { color: #636b7d } .c b { font-weight: 700 }
+    .up { color: #14632b } .down { color: #9c1f17 }
+    @media (max-width: 640px) {
+      .card { grid-template-columns: 64px minmax(0, 1fr) }
+      .chg { grid-column: 2; justify-content: flex-start }
+      .bhead { flex-wrap: wrap } .bsum { flex-basis: 60% }
+    }
+    .bar { height: 6px; background: #e3e6ed; border-radius: 9px; overflow: hidden; margin-bottom: 8px }
+    .bar i { display: block; height: 100%; width: 0; background: #1a7f37; transition: width .3s }
+    .bar.bad i { background: #b3261e }
+    #say { flex: 1; min-width: 200px } .warn { color: #9c1f17 } .ok { color: #14632b }
+    #log { font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere }
   </style>
-  <div class="p">
-    <button class="x" id="close">×</button>
-    <h2>CardCropper <span class="muted" style="font-weight:normal;font-size:12px">v${VERSION}</span></h2>
-    <label class="muted">Batch (job) id</label>
-    <input type="text" id="job" placeholder="job uuid">
-    <div>
-      <button id="saveJob">Save job data</button>
-      <button id="saveHistory">Save batch history</button>
-      <button id="copyToken">Copy token for CardCropper</button>
+  <div class="p" role="dialog" aria-label="CardCropper">
+    <div class="top">
+      <h2>CardCropper <span class="muted small">v${VERSION}</span></h2>
+      <button class="x" id="close" aria-label="Close">×</button>
     </div>
-    <h3>Apply a change file (or several)</h3>
-    <input type="file" id="file" accept=".json" multiple>
-    <div id="diff"></div>
-    <pre id="log" class="muted"></pre>
+    <div class="body">
+      <div class="row">
+        <label class="pick" id="pick">Choose change file<input type="file" id="file" accept=".json" multiple></label>
+        <span class="muted small" id="picked">push-together.json for several batches, or changes-….json for one. Nothing is sent until you press Apply.</span>
+      </div>
+      <div id="diff"></div>
+      <details class="box" id="tools" open style="margin-top:10px">
+        <summary>Job data and token</summary>
+        <div>
+          <label class="muted small" for="job">Batch (job) id</label>
+          <input type="text" id="job" placeholder="job uuid">
+          <div class="row">
+            <button id="saveJob">Save job data</button>
+            <button id="saveHistory">Save batch history</button>
+            <button id="copyToken">Copy token for CardCropper</button>
+          </div>
+        </div>
+      </details>
+      <details class="box" id="logBox" hidden><summary>Log</summary><div id="log"></div></details>
+    </div>
+    <div class="foot" id="foot" hidden>
+      <div class="bar" id="bar" hidden><i></i></div>
+      <div class="row"><span id="say" role="status"></span><span id="act" class="row"></span></div>
+    </div>
   </div>`;
   document.documentElement.appendChild(host);
   window.__ccPanel = host;
@@ -126,7 +197,19 @@
     if (cls) line.className = cls;
     line.textContent = msg;
     $("log").appendChild(line);
+    $("logBox").hidden = false;
+    if (cls || !pending.length) $("logBox").open = true;   // something to read, or nothing else to look at
   };
+  const el = (tag, cls, text, ...kids) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    e.append(...kids);
+    return e;
+  };
+  const count = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
+  // [{ id, name, plan, change, view, on, pill, box }], one per batch, in the order they are applied.
+  let pending = [];
   $("job").value = jobIdFromPage();
   $("close").onclick = () => { host.style.display = "none"; };
 
@@ -171,16 +254,17 @@
 
   // ------------------------------------------------------------ apply
 
-  // [{ id, name, plan, change }], one per batch, in the order they are applied.
-  let pending = [];
-
   $("file").onchange = async (ev) => {
     $("diff").innerHTML = "";
     $("log").textContent = "";
+    $("logBox").hidden = true;
+    $("logBox").open = false;
+    $("foot").hidden = true;
     pending = [];
     const picked = [...ev.target.files];
     ev.target.value = "";      // the same file, written again, can be picked again
     if (!picked.length) return;
+    $("picked").textContent = `Reading ${picked.map((f) => f.name).join(", ")}…`;
     try {
       const files = P.changeFiles(await Promise.all(picked.map(async (f) => JSON.parse(await f.text()))));
       if (files.length === 1) {
@@ -196,70 +280,186 @@
         const id = change.jobId || $("job").value.trim();
         const name = change.jobName || id;
         log(`reading ${files.length > 1 ? name : "the job"} fresh…`);
-        batches.push({ id, name, change, plan: P.plan(change, await api("GET", `/jobs/${id}/data`)) });
+        const plan = P.plan(change, await api("GET", `/jobs/${id}/data`));
+        batches.push({ id, name, change, plan, view: P.overview(plan), on: plan.items.length > 0 });
       }
       pending = batches;
-      showDiff(batches);
-    } catch (e) { log(e.message, "warn"); }
+      $("picked").textContent = picked.map((f) => f.name).join(", ");
+      $("tools").open = false;
+      $("logBox").open = false;
+      showDiff();
+    } catch (e) {
+      $("picked").textContent = "Nothing was sent. Choose another file, or see the log below.";
+      log(e.message, "warn");
+    }
   };
 
-  function table(rows) {
-    const t = document.createElement("table");
-    t.innerHTML = "<tr><th>SKU</th><th>field</th><th>old</th><th>new</th></tr>";
-    for (const r of rows) {
-      const tr = document.createElement("tr");
-      for (const v of [r.sku, r.field, r.old, r.value]) {
-        const td = document.createElement("td");
-        td.textContent = v == null ? "" : String(v);
-        tr.appendChild(td);
-      }
-      t.appendChild(tr);
-    }
-    return t;
+  // ------------------------------------------------------------ what will change
+
+  const pounds = (v) => (v === "" || v == null || !isFinite(Number(v)) ? "no price" : `£${Number(v).toFixed(2)}`);
+  const signed = (v) => `${v < 0 ? "−" : "+"}£${Math.abs(v).toFixed(2)}`;
+
+  /** "NM → LP" as one chip. */
+  function chip(label, old, value, extra) {
+    const c = el("span", "c", null, el("span", "muted", label ? `${label} ` : ""), el("s", "", old), " → ", el("b", "", value));
+    if (extra) c.append(" ", extra);
+    return c;
   }
 
-  function showDiff(batches) {
-    const d = $("diff");
-    for (const { name, plan } of batches) {
-      const head = document.createElement("h3");
-      head.textContent = `${name} — ${plan.items.length} card(s) to edit`;
-      d.appendChild(head);
-      const unlisted = plan.rows.filter((r) => !r.listed);
-      const listed = plan.rows.filter((r) => r.listed);
-      if (unlisted.length) d.appendChild(table(unlisted));
-      if (listed.length) {
-        const h = document.createElement("h3");
-        h.className = "warn";
-        h.textContent = `LISTED cards — these edits push to eBay (variant switches end/create listings)`;
-        d.appendChild(h);
-        d.appendChild(table(listed));
-      }
-      if (plan.refused.length) {
-        const h = document.createElement("h3");
-        h.className = "warn";
-        h.textContent = `Refused — not sent (${plan.refused.length})`;
-        d.appendChild(h);
-        d.appendChild(table(plan.refused.map((r) => ({ sku: r.sku, field: r.field, old: "", value: r.reason }))));
-      }
+  function cardRow(c) {
+    const chg = el("div", "chg");
+    if (c.condition) chg.append(chip("", String(c.condition.old || "none"), c.condition.value));
+    if (c.variant) chg.append(chip("", c.variant.old || "none", c.variant.value));
+    if (c.price) {
+      const d = (Number(c.price.value) || 0) - (Number(c.price.old) || 0);
+      const known = Number(c.price.old) > 0 && Number(c.price.value) > 0;
+      chg.append(chip("", pounds(c.price.old), pounds(c.price.value),
+                      known ? el("span", d < 0 ? "down" : "up", signed(d)) : null));
     }
-    const todo = batches.filter((b) => b.plan.items.length);
-    const n = todo.reduce((sum, b) => sum + b.plan.items.length, 0);
-    if (!n) return log("nothing to apply", "warn");
-    const go = document.createElement("button");
-    go.className = "go";
-    go.textContent = `Apply ${n} card(s)` + (batches.length > 1 ? ` in ${todo.length} batch(es)` : "");
-    go.onclick = () => { go.disabled = true; $("file").disabled = true; applyAll(todo); };
-    d.appendChild(go);
+    if (!chg.childNodes.length && !c.newTitle) chg.append(el("span", "muted small", "already as the file has it"));
+    const title = el("div", "title", c.title);
+    if (c.newTitle) title.append(el("div", "muted small", `New title: ${c.newTitle}`));
+    return el("div", "card", null, el("span", "sku", c.sku), title, chg);
+  }
+
+  function parts(n) {
+    return [n.price && count(n.price, "price"), n.condition && count(n.condition, "condition"),
+            n.variant && count(n.variant, "variant")].filter(Boolean).join(" · ") || "nothing to change";
+  }
+
+  function batchBox(b) {
+    const { cards, n } = b.view;
+    b.box = el("section", "batch");
+    b.tick = el("input");
+    b.tick.type = "checkbox";
+    b.tick.checked = b.on;
+    b.tick.disabled = !b.plan.items.length;
+    b.tick.setAttribute("aria-label", `Include ${b.name}`);
+    b.tick.onchange = () => { b.on = b.tick.checked; b.box.classList.toggle("left", !b.on); setPill(b, b.on ? "Ready" : "Left out"); totals(); };
+    b.pill = el("span", "pill");
+    setPill(b, b.plan.items.length ? "Ready" : "Nothing to send");
+    const sum = el("div", "bsum", null, el("div", "bname", b.name),
+                   el("div", "muted small", `${count(n.cards, "card")} · ${parts(n)}`));
+    const list = el("div", "cards");
+    const fold = el("button", "fold", "Hide cards");
+    fold.setAttribute("aria-expanded", "true");
+    b.fold = (shut) => { list.hidden = shut; fold.textContent = shut ? "Show cards" : "Hide cards"; fold.setAttribute("aria-expanded", String(!shut)); };
+    fold.onclick = () => b.fold(!list.hidden);
+    const head = el("div", "bhead", null, b.tick, sum);
+    if (n.listed) head.append(el("span", "pill live", `${n.listed} live`));
+    head.append(b.pill, fold);
+    const group = (kind, cls, title, rows) => {
+      if (!rows.length) return;
+      const g = el("div", "", null, el("div", `sub ${cls}`, title), ...rows);
+      g.dataset.kind = kind;
+      list.append(g);
+    };
+    const live = cards.filter((c) => c.listed);
+    const switches = live.some((c) => c.variant);
+    group("live", "live", "Live on eBay: these changes go straight to your listings"
+          + (switches ? ". A variant switch ends, creates or merges listings" : ""), live.map(cardRow));
+    group("new", "", "Not listed yet", cards.filter((c) => !c.listed).map(cardRow));
+    group("no", "no", "Not sent: these no longer match CardUploader, or cannot be changed",
+          b.plan.refused.map((r) => el("div", "card", null, el("span", "sku", r.sku),
+                                       el("div", "title", r.reason), el("div", "chg", null, el("span", "c", r.field)))));
+    b.box.append(head, list);
+    return b.box;
+  }
+
+  function setPill(b, text, cls = "") { b.pill.className = `pill ${cls}`; b.pill.textContent = text; }
+  const chosen = () => pending.filter((b) => b.on && b.plan.items.length);
+  const total = (list, key) => list.reduce((s, b) => s + b.view.n[key], 0);
+
+  function showDiff() {
+    const d = $("diff");
+    d.innerHTML = "";
+    d.append(el("div", "tiles"));
+    const kinds = [["all", "Everything", 1], ["live", "Live on eBay", total(pending, "listed")],
+                   ["no", "Not sent", total(pending, "refused")]].filter((k) => k[2]);
+    if (kinds.length > 1) {
+      const seg = el("div", "seg");
+      for (const [kind, label] of kinds) {
+        const b = el("button", "", label);
+        b.setAttribute("aria-pressed", String(kind === "all"));
+        b.onclick = () => {
+          for (const x of seg.children) x.setAttribute("aria-pressed", String(x === b));
+          for (const p of pending) {
+            const groups = [...p.box.querySelectorAll("[data-kind]")];
+            for (const g of groups) g.hidden = kind !== "all" && g.dataset.kind !== kind;
+            p.box.hidden = kind !== "all" && groups.every((g) => g.hidden);
+            if (kind !== "all") p.fold(false);
+          }
+        };
+        seg.append(b);
+      }
+      d.append(seg);
+    }
+    for (const b of pending) d.append(batchBox(b));
+    // Many cards in several batches: the batches first, their cards on a click.
+    if (pending.length > 1 && total(pending, "cards") > 40) pending.forEach((b) => b.fold(true));
+    $("foot").hidden = false;
+    $("bar").hidden = true;
+    totals();
+  }
+
+  /** The tiles and the Apply button, for the batches ticked. */
+  function totals() {
+    const on = chosen();
+    const tiles = $("diff").querySelector(".tiles");
+    tiles.innerHTML = "";
+    const tile = (value, label, cls = "") => tiles.append(el("div", `tile ${cls}`, null, el("b", "", value), el("span", "muted small", label)));
+    const cards = total(on, "cards");
+    const live = total(on, "listed");
+    const refused = total(pending, "refused");
+    tile(on.length, on.length === 1 ? "batch" : "batches");
+    tile(cards, cards === 1 ? "card" : "cards");
+    tile(total(on, "price"), "prices");
+    tile(total(on, "condition"), "conditions");
+    tile(total(on, "variant"), "variants");
+    if (total(on, "price")) tile(signed(total(on, "value")), "price change");
+    if (live) tile(live, "live on eBay", "live");
+    if (refused) tile(refused, "not sent", "no");
+    $("act").innerHTML = "";
+    if (!cards) return say(pending.some((b) => b.plan.items.length) ? "Tick a batch to send it." : "Nothing to apply.");
+    say(live ? `${count(live, "card is", "cards are")} live: applying changes your eBay listings.`
+      : "None of these cards is live on eBay yet.");
+    const go = el("button", "go", `Apply ${count(cards, "card")}` + (pending.length > 1 ? ` in ${count(on.length, "batch", "batches")}` : ""));
+    go.onclick = () => {
+      go.remove();
+      busy(true);
+      applyAll(chosen());
+    };
+    $("act").append(go);
+  }
+
+  function say(text, cls = "") { $("say").className = cls; $("say").textContent = text; }
+
+  function busy(on) {
+    $("file").disabled = on;
+    $("pick").classList.toggle("off", on);
+    for (const b of pending) b.tick.disabled = true;
+  }
+
+  function progress(sent, all, bad) {
+    $("bar").hidden = false;
+    $("bar").classList.toggle("bad", !!bad);
+    $("bar").firstElementChild.style.width = `${Math.round((100 * sent) / all)}%`;
   }
 
   // One batch after another. Anything wrong with one — an error, or a card
   // that does not read back as sent — and the batches after it are not begun.
   async function applyAll(todo) {
+    const all = total(todo, "cards");
     let sent = 0;
+    let stopped = "";
+    for (const b of todo) setPill(b, "Waiting");
+    progress(0, all);
     for (let i = 0; i < todo.length; i++) {
       const b = todo[i];
       if (todo.length > 1) log(`${b.name} (${i + 1} of ${todo.length})`);
-      let r = { sent: 0, ok: false };
+      say(`Sending ${b.name}${todo.length > 1 ? ` (${i + 1} of ${todo.length})` : ""}. Keep this tab open.`);
+      setPill(b, "Sending", "run");
+      let r = { sent: 0, ok: false, why: "" };
       try {
         // The batches before it took minutes: be sure this one is still as
         // it was when its diff was shown.
@@ -269,24 +469,37 @@
             throw new Error(`${b.name} has changed in CardUploader since its diff was shown, so nothing was sent for it — pick the file again`);
           }
         }
-        r = await applyOne(b);
-      } catch (e) { log(`STOPPED: ${e.message}`, "warn"); }
+        r = await applyOne(b, (n) => {
+          progress(sent + n, all);
+          setPill(b, `Sending ${n} / ${b.plan.items.length}`, "run");
+        });
+      } catch (e) { r.why = e.message; log(`STOPPED: ${e.message}`, "warn"); }
       sent += r.sent;
       if (!r.ok) {
-        const after = todo.slice(i + 1).map((x) => x.name);
-        if (after.length) log(`not begun: ${after.join(", ")}`, "warn");
+        stopped = `${b.name}: ${r.why}`;
+        setPill(b, r.sent ? `Stopped at ${r.sent} / ${b.plan.items.length}` : "Stopped", "bad");
+        const after = todo.slice(i + 1);
+        after.forEach((x) => setPill(x, "Not begun"));
+        if (after.length) log(`not begun: ${after.map((x) => x.name).join(", ")}`, "warn");
         break;
       }
+      setPill(b, r.synced ? "Done ✓" : "Done, eBay sync unconfirmed", r.synced ? "ok" : "live");
+      if (todo.length > 1) b.fold(true);
     }
-    $("file").disabled = false;
+    progress(stopped ? sent : all, all, stopped);
+    if (stopped) say(`Stopped after ${count(sent, "card")}. ${stopped}`, "warn");
+    else say(`Done: ${count(sent, "card")} sent, and read back as sent.`, "ok");
+    busy(false);
     if (sent) offerReload();
   }
 
-  /** Send one batch, wait for eBay, read it back: { sent, ok }. */
-  async function applyOne({ id, plan }) {
+  /** Send one batch, wait for eBay, read it back: { sent, ok, synced, why }. `onSent(n)` as cards go. */
+  async function applyOne(b, onSent) {
+    const { id, plan } = b;
     const reqs = P.requests(id, plan.tcg, plan.items, PER_REQUEST);
     let sent = 0;
-    let ok = true;
+    let why = "";
+    let synced = true;
     for (const body of reqs) {
       try {
         const res = await api("POST", "/inventory/batch", body);
@@ -295,36 +508,39 @@
         }
         sent += body.cards.length;
         log(`sent ${sent} / ${plan.items.length}`);
+        onSent(sent);
       } catch (e) {
         log(`STOPPED at the first error: ${e.message}`, "warn");
         log(`${sent} card(s) were sent before it; nothing after it was.`, "warn");
-        ok = false;
+        why = e.message;
         break;
       }
       await sleep(GAP_MS);
     }
     const listedIds = plan.items.slice(0, sent).filter((x) => x.listed).map((x) => x.inventoryId);
-    if (listedIds.length) await waitForSync(listedIds);
+    if (listedIds.length) {
+      setPill(b, "Waiting for eBay", "run");
+      synced = await waitForSync(listedIds);
+    }
+    setPill(b, "Checking", "run");
     log("re-reading the job…");
     try {
       const job = await api("GET", `/jobs/${id}/data`);
       const bad = P.verify(plan.items.slice(0, sent), job);
-      if (!bad.length) log(`verified: all ${sent} card(s) read back as sent`, "ok");
-      for (const b of bad) log(`MISMATCH ${b.sku} ${b.field}: sent "${b.sent}", now "${b.now}"`, "warn");
-      ok = ok && !bad.length;
-    } catch (e) { log(`could not re-read: ${e.message}`, "warn"); ok = false; }
-    return { sent, ok };
+      if (!bad.length) log(`verified: all ${sent} card(s) read back as sent`);
+      for (const m of bad) log(`MISMATCH ${m.sku} ${m.field}: sent "${m.sent}", now "${m.now}"`, "warn");
+      if (bad.length) why = why || `${count(bad.length, "change")} did not read back as sent (see the log)`;
+    } catch (e) { log(`could not re-read: ${e.message}`, "warn"); why = why || "could not read it back to check"; }
+    return { sent, ok: !why, synced, why };
   }
 
   // The page loaded the batch before these edits and does not know about
   // them: it still shows the old values until it is reloaded, and editing a
   // card from that stale view is how a correct price gets typed over.
   function offerReload() {
-    log("This page still shows the OLD values — reload it before editing anything here.", "warn");
-    const b = document.createElement("button");
-    b.textContent = "Reload page";
+    const b = el("button", "", "Reload page");
     b.onclick = () => location.reload();
-    $("log").appendChild(b);
+    $("act").append(el("span", "warn small", "This page still shows the OLD values: reload before editing here."), b);
   }
 
   async function waitForSync(ids) {
@@ -334,14 +550,15 @@
     while (Date.now() - start < SYNC_TIMEOUT_MS) {
       try {
         last = P.syncStatuses(await api("POST", "/automatic-inventory/row-sync-status", { cardIds: ids }));
-      } catch (e) { log(`sync status: ${e.message}`, "warn"); return; }
+      } catch (e) { log(`sync status: ${e.message}`, "warn"); return false; }
       const states = ids.map((i) => last[i] || "unknown");
-      if (states.every((s) => /^synced$/i.test(s))) return log("eBay: all synced", "ok");
+      if (states.every((s) => /^synced$/i.test(s))) { log("eBay: all synced"); return true; }
       if (states.some((s) => /fail|error/i.test(s))) break;
       await sleep(5000);
     }
     for (const i of ids) {
       if (!/^synced$/i.test(last[i] || "")) log(`eBay sync for ${i}: ${last[i] || "unknown"}`, "warn");
     }
+    return false;
   }
 })();

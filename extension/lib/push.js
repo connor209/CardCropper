@@ -200,7 +200,7 @@
           body.title = title;
           rows.push({ sku, field: "title", old: card.title, value: title, listed });
         }
-        items.push({ sku, inventoryId: card.inventoryId, listed, body });
+        items.push({ sku, inventoryId: card.inventoryId, listed, title: card.title, body });
       } catch (err) {
         for (const f of Object.keys(changes)) refused.push({ sku, field: f, reason: err.message });
       }
@@ -226,6 +226,35 @@
       seen.add(f.jobId);
     }
     return files;
+  }
+
+  /**
+   * A plan as the panel shows it: one entry per card to be edited, with only
+   * what really differs — { sku, title, listed, price?, condition?, variant?,
+   * newTitle? }, each change { old, value } — and the counts for its heading.
+   * `same` counts cards whose file asks for what CardUploader already has.
+   */
+  function overview(plan) {
+    const by = new Map(plan.items.map((x) => [x.sku, { sku: x.sku, title: x.title || "", listed: x.listed }]));
+    const n = { cards: plan.items.length, listed: 0, price: 0, condition: 0, variant: 0,
+                refused: new Set(plan.refused.map((r) => r.sku)).size, same: 0, value: 0 };
+    for (const r of plan.rows) {
+      const c = by.get(r.sku);
+      if (!c) continue;                 // a row of a card refused further on
+      const differs = r.field === "price" ? !samePrice(r.old, r.value)
+        : r.field === "condition" ? conditionCode(r.old) !== r.value
+          : String(r.old || "").toLowerCase() !== String(r.value || "").toLowerCase();
+      if (!differs) continue;
+      if (r.field === "title") { c.newTitle = r.value; continue; }
+      c[r.field] = { old: r.old, value: r.value };
+      n[r.field] += 1;
+      // A first price is not a rise.
+      if (r.field === "price" && Number(r.old) > 0) n.value += (Number(r.value) || 0) - Number(r.old);
+    }
+    const list = [...by.values()];
+    n.listed = list.filter((c) => c.listed).length;
+    n.same = list.filter((c) => !c.price && !c.condition && !c.variant && !c.newTitle).length;
+    return { cards: list, n };
   }
 
   /** Request bodies for POST /inventory/batch, `per` cards each. */
@@ -281,7 +310,7 @@
   }
 
   const api = { CONDITION_NAMES, YGO_MIN_PRICE, cards, gameOfTcg, conditionCode, swapCondition,
-                swapVariant, tcgplayerSku, changeFiles, plan, requests, verify, syncStatuses };
+                swapVariant, tcgplayerSku, changeFiles, plan, overview, requests, verify, syncStatuses };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CCPush = api;
 })(typeof self !== "undefined" ? self : this);

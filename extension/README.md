@@ -36,15 +36,19 @@ CardUploader page, exactly as the batch page would make it.
      whose old value no longer matches CardUploader, an unknown SKU, a
      Yu-Gi-Oh price under £1.99, or a title the variant words cannot be found
      in is **refused** and listed — never sent.
-  2. The diff is shown: SKU, field, old → new, including the rebuilt title.
-     **Listed** cards are shown apart: edits to them push to eBay, and a
-     variant switch ends, creates or merges eBay listings.
+  2. What will change is shown: totals at the top (batches, cards, prices,
+     conditions, variants, live on eBay, not sent), then each batch with a
+     line per card, old → new, and the new title where it changes. Cards
+     **live on eBay** are shown apart: edits to them push to eBay, and a
+     variant switch ends, creates or merges eBay listings. Untick a batch to
+     leave it out.
   3. **Apply** sends `POST /inventory/batch` three cards at a time, about one
      request a second, `_delta: true` (only the fields sent change), and
      **stops at the first error**.
   4. For listed cards it waits on `POST /automatic-inventory/row-sync-status`
      for "Synced" (about 30-60 s), then re-reads the job and reports every
-     field that does not read back as sent.
+     field that does not read back as sent. Each batch shows where it has
+     got to; the full log is at the bottom of the panel.
 
 **Several batches at once.** Pick several change files, or CardCropper's
 `push-together.json` (Price batches writes it when several batches are open).
