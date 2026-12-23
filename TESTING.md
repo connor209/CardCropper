@@ -40,6 +40,7 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] **Grade by eye…** on a fetched job: pictures load (does CardUploader give a
       back image?), keys 1-6 save and move on, zoom, undo, regrade; the Graded
       column and box update.
+- [ ] **Several batches ▾**: Grade by eye… runs across the batches you tick; Write one file to push them all… names `push-together.json`.
 - [ ] Open a batch from a different place (e.g. copy a batch folder
       elsewhere): its scans still show.
 
@@ -57,7 +58,7 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] **Open several…**: two or three small batches in one list with a Batch column; one £ Price batch does them all.
 - [ ] Grade by eye… from there runs from one batch into the next; Ctrl+Z goes back over the join.
 - [ ] Grade a card while pricing runs: it is priced again at the new condition afterwards.
-- [ ] Write change file, then pick `push-together.json` in the extension (0.1.6 — reload it): one diff, a heading per batch. **First time: small batches, and check them in CardUploader before a big run.**
+- [ ] Write change file, then pick `push-together.json` in the extension (0.1.7 — reload it): totals at the top, a box per batch, a line per card; untick a batch and Apply leaves it out. **First time: small batches, and check them in CardUploader before a big run.**
 
 ## 3c. Stream labels
 - [ ] Pick a graded job: every graded card is listed; HOLD cards say so; the preview looks like the labels you print now.

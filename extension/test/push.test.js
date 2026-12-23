@@ -81,4 +81,19 @@ assert.throws(() => P.changeFiles([cf("1"), cf("")]), /no jobId/);
 assert.throws(() => P.changeFiles([set(cf("1")), cf("1")]), /twice/);
 assert.throws(() => P.changeFiles([cf("1"), { hello: 1 }]), /not a CardCropper change file/);
 assert.throws(() => P.changeFiles([set()]), /no change files/);
+
+// What the panel shows: one entry per card, only real differences, counts to match.
+p = P.plan(file([{ sku: "KA7", field: "condition", value: "LP", old: "NM" },
+                 { sku: "KA7", field: "price", value: "4.49", old: "2.49" },
+                 { sku: "NOPE", field: "price", value: "1" }, { sku: "NOPE", field: "condition", value: "LP" }], "pokemon"), job);
+let o = P.overview(p);
+assert.strictEqual(o.cards.length, 1);
+assert.deepStrictEqual([o.cards[0].price, o.cards[0].condition.value, o.cards[0].variant], [{ old: "2.49", value: "4.49" }, "LP", undefined]);
+assert.ok(/ LP$/.test(o.cards[0].newTitle) && / NM$/.test(o.cards[0].title));
+assert.deepStrictEqual([o.n.cards, o.n.price, o.n.condition, o.n.variant, o.n.refused, o.n.same], [1, 1, 1, 0, 1, 0]);
+assert.strictEqual(o.n.value.toFixed(2), "2.00");
+p.rows.find((r) => r.field === "price").old = "";
+assert.strictEqual(P.overview(p).n.value, 0, "a first price is not a rise");
+o = P.overview(P.plan(file([{ sku: "KA7", field: "price", value: "2.49" }], "pokemon"), job));
+assert.deepStrictEqual([o.n.cards, o.n.price, o.n.same], [1, 0, 1], "a price it already has is no change");
 console.log("extension push: ok");

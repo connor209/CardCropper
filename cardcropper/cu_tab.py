@@ -25,7 +25,7 @@ from tkinter import filedialog, ttk
 
 from PIL import Image, ImageTk
 
-from . import cu_jobs, folders, grading, market, ui, variants
+from . import change_files, cu_jobs, folders, grading, market, ui, variants
 
 THUMB = (140, 196)
 
@@ -71,22 +71,33 @@ class CardUploaderTab(ttk.Frame):
         ui.tip(self.job_box, "Every CardUploader job saved under the Batches folder, and "
                              "any job you opened from elsewhere, newest first. Fetch more "
                              "with CardUploader jobs….")
-        self.grade_btn = ttk.Button(bar, text="Grade by eye…", style="Accent.TButton",
+        # What to do with it, on a row of its own: beside the Job box they
+        # leave it no room.
+        acts = ttk.Frame(bar)
+        acts.grid(row=1, column=0, columnspan=5, sticky="w", pady=(8, 0))
+        self.grade_btn = ttk.Button(acts, text="Grade by eye…", style="Accent.TButton",
                                     command=lambda: self.grade_by_eye())
-        self.grade_btn.grid(row=0, column=5, padx=(6, 0))
+        self.grade_btn.grid(row=0, column=0)
         ui.tip(self.grade_btn, "Grade this job's cards by eye: front and back large, keys "
                                "1-6, saved to grades-<job>.csv beside the job and to the "
                                "grade library. Starts at the selected card, or the first "
                                "not graded.")
-        self.changes_btn = ttk.Button(bar, text="Write change file", command=self.write_changes)
-        self.changes_btn.grid(row=0, column=6, padx=(6, 0))
+        several = ui.more_menu(acts, [
+            ("Grade by eye…", self.grade_several),
+            ("Write one file to push them all…", self.write_several),
+        ], text="Several batches ▾", tip_text="Tick the batches, then grade them in one run, or "
+                                              "write their change files with one file holding "
+                                              "them all, to pick once in the extension.")
+        several.grid(row=0, column=3, padx=(6, 0))
+        self.changes_btn = ttk.Button(acts, text="Write change file", command=self.write_changes)
+        self.changes_btn.grid(row=0, column=1, padx=(6, 0))
         ui.tip(self.changes_btn, "Make changes-<job>.json beside the job: the conditions "
                                  "from your grades, plus house prices and variant switches "
                                  "when the job has them. Then, in the extension on the "
                                  "job's CardUploader page: Apply a change file → check the "
                                  "diff → Apply.")
-        self.labels_btn = ttk.Button(bar, text="Stream labels…", command=self._to_labels)
-        self.labels_btn.grid(row=0, column=7, padx=(6, 0))
+        self.labels_btn = ttk.Button(acts, text="Stream labels…", command=self._to_labels)
+        self.labels_btn.grid(row=0, column=2, padx=(6, 0))
         ui.tip(self.labels_btn, "Open this job on the Stream labels page: a 51 × 25 mm label "
                                 "per graded card, with quantities, as a PDF to print.")
         b = ttk.Button(bar, text="CardUploader jobs…", command=self._fetch)
@@ -455,43 +466,48 @@ class CardUploaderTab(ttk.Frame):
         if not self.job or not self.job_path:
             messagebox.showinfo("Write change file", "Pick a job first.", parent=self)
             return
-        import contextlib
-        import io
-        from . import cli_ops
-        folder = os.path.dirname(os.path.abspath(self.job_path))
-        name = self.job.get("jobName") or ""
-        argv = [self.job_path]
-        for flag, fname in (("--grades", f"grades-{name}.csv"),
-                            ("--variants", f"variant-queue-{name}.csv")):
-            if os.path.exists(os.path.join(folder, fname)):
-                argv += [flag, os.path.join(folder, fname)]
-        # A batch priced on the Price batches page wins over an older Price & report.
-        pb = os.path.join(folder, f"pricebatch-{name}.json")
-        if os.path.exists(pb):
-            argv += ["--price-batch", pb]
-        elif os.path.exists(os.path.join(folder, f"priced-{name}.json")):
-            argv += ["--pricing", folder]
-        if "--grades" not in argv and len(argv) == 1:
-            messagebox.showinfo("Write change file", "Nothing to write yet: this job has no "
-                                "grades, prices or variant decisions. Grade by eye first.",
-                                parent=self)
-            return
-        out = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out):
-                cli_ops.changes_cmd(argv)
-        except (Exception, SystemExit) as exc:              # noqa: BLE001
-            messagebox.showerror("Write change file", f"Could not write it: {exc}\n\n"
-                                 + out.getvalue(), parent=self)
-            return
-        path = os.path.join(folder, f"changes-{name or 'job'}.json")
-        if messagebox.askyesno(
-                "Change file written",
-                out.getvalue().strip() + "\n\nNext, in Chrome: open this job on CardUploader → "
-                "CardCropper extension → Apply a change file → pick\n" + path
-                + "\n→ check the diff → Apply.\n\nOpen the folder now?", parent=self):
-            from .gui import _reveal
-            _reveal(folder)
+        change_files.write_and_offer(self, [(self.job.get("jobName") or "This job", self.job_path)])
+
+    # ------------------------------------------------------------ several jobs
+
+    def _pick_several(self, title, text, ok):
+        """[(name, path)] of the jobs ticked, by name order; [] if none."""
+        if not self.jobs:
+            self.head.configure(text="No saved jobs yet — CardUploader jobs… to fetch some.")
+            return []
+        from .price_batch_tab import JobsDialog
+        paths = JobsDialog(self, self.jobs, self.job_box.cget("values"),
+                           [self.job_path] if self.job_path else (), title=title, text=text,
+                           ok=ok).result or []
+        names = {p: n for n, p, _ in self.jobs}
+        return [(names[p], p) for p in paths]
+
+    def grade_several(self):
+        from tkinter import messagebox
+        picked = self._pick_several(
+            "Grade several batches", "Click each batch to grade, and click again to leave it "
+            "out. Grading runs from the end of one into the next; each keeps its own grades.",
+            "Grade by eye")
+        jobs, bad = [], []
+        for name, path in picked:
+            try:
+                jobs.append((path, variants.load_job(path)))
+            except Exception as exc:                        # noqa: BLE001
+                bad.append(f"{name}: {exc}")
+        if bad:
+            messagebox.showerror("Grade by eye", "Could not open:\n\n" + "\n".join(bad), parent=self)
+        if jobs:
+            from .eye_grade import EyeGrader
+            EyeGrader(self.winfo_toplevel(), *jobs[0], on_change=self._regraded, jobs=jobs)
+
+    def write_several(self):
+        picked = self._pick_several(
+            "Push several batches", "Click each batch to push. Each one's change file is written "
+            "afresh from its grades, prices and variants, and one file holding them all is made "
+            "to pick in the extension. Fetch a job again first if it has been pushed since.",
+            "Write change files")
+        if picked:
+            change_files.write_and_offer(self, picked)
 
     def _regraded(self):
         """A grade was keyed in the grading window: show it here too."""

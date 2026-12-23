@@ -30,7 +30,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
-from . import claims, cu_jobs, folders, grading, house_api, house_batch as hb, market, ui, variants
+from . import change_files, claims, cu_jobs, folders, house_api, house_batch as hb, market, ui, variants
 
 #: Rule kinds if Comp Finder cannot be asked (its own list wins when it answers).
 RULE_KINDS = (("stamped", "Stamped"), ("graded", "Graded / slab"), ("lot", "Lot / bundle"),
@@ -404,22 +404,6 @@ class PriceBatchTab(ttk.Frame):
     def _busy(self):
         return self.worker is not None and self.worker.is_alive()
 
-    def _grades(self, path, job):
-        """{sku: listing condition} from grades-<job>.csv, after the listing rules."""
-        from . import audits, cli_ops
-        folder = os.path.dirname(os.path.abspath(path))
-        name = job.get("jobName") or ""
-        g = os.path.join(folder, f"grades-{name}.csv")
-        if not os.path.exists(g):
-            return {}
-        final = {s: gr for s, (gr, _, _) in grading.final_grades(grading.read_grades(g)).items()}
-        game = hb.game_of(job)
-        try:
-            _, capped, _ = audits.nm_status(audits.read_audits(cli_ops.paths()["audits"]), game)
-        except Exception:                                   # noqa: BLE001
-            capped = False
-        return hb.listing_conditions(job, final, game, capped)
-
     def open_several(self):
         if self._busy():
             self._still_pricing()
@@ -428,7 +412,7 @@ class PriceBatchTab(ttk.Frame):
             messagebox.showinfo("Open several", "No saved jobs yet — CardUploader jobs… to "
                                 "fetch some.", parent=self)
             return
-        paths = _JobsDialog(self, self.jobs, self.job_box.cget("values"),
+        paths = JobsDialog(self, self.jobs, self.job_box.cget("values"),
                             [p.path for p in self.parts]).result
         if paths:
             self.load_many(paths)
@@ -452,7 +436,7 @@ class PriceBatchTab(ttk.Frame):
 
         def one(path):
             job = variants.load_job(path)
-            grades = self._grades(path, job)
+            grades = change_files.listing_grades(path, job)
             printings = variants.chosen_variants(path, job)
             bpath = hb.path_for(path, job.get("jobName") or "")
             note = ""
@@ -652,7 +636,7 @@ class PriceBatchTab(ttk.Frame):
         moved, changed = [], []
         for p in self.parts:
             try:
-                grades = self._grades(p.path, p.job)
+                grades = change_files.listing_grades(p.path, p.job)
                 printings = variants.chosen_variants(p.path, p.job)
             except Exception:                               # noqa: BLE001 — a file mid-write
                 continue
@@ -1245,63 +1229,13 @@ class PriceBatchTab(ttk.Frame):
                 "be held out of the change file.\n\nWrite it anyway?", parent=self):
             return
         self._save()
-        written, said, failed = [], [], []
+        done = change_files.write_and_offer(self, [(p.name, p.path) for p in self.parts])
         for p in self.parts:
-            path, text, exc = self._write_one(p)
-            if exc is not None:
-                failed.append(f"{p.name}: {exc}\n{text}".strip())
-                continue
-            written.append(path)
-            said.append(text if len(self.parts) == 1 else f"{p.name}\n" + "\n".join(
-                "  " + ln.split(" -> ")[0] for ln in text.splitlines() if not ln.startswith("  ")))
-            p.batch = hb.log(p.batch, "change file written")
-            self._save([p])
-            if p.claim is not None:
-                p.claim.finish(*p.counts())
-        pick, page = written[0] if written else "", "open this job on CardUploader"
-        if len(written) > 1:
-            folder = cu_jobs.batches_root()
-            if not folder or not os.path.isdir(folder):
-                folder = os.path.dirname(written[0])
-            try:
-                pick = hb.write_together(written, folder)
-                page = "open any CardUploader batch"
-            except (OSError, ValueError) as exc:
-                failed.append(f"The one file for all of them ({hb.TOGETHER_FILE}): {exc}\n"
-                              "Each batch's own change file is beside its job.")
-        if failed:
-            messagebox.showerror("Write change file", "Could not write:\n\n"
-                                 + "\n\n".join(failed), parent=self)
-        if not written:
-            return
-        if messagebox.askyesno(
-                "Change file written",
-                "\n".join(said).strip() + f"\n\nNext, in Chrome: {page} → "
-                "CardCropper extension → Apply a change file → pick\n" + pick
-                + "\n→ check the diff → Apply.\n\nOpen the folder now?", parent=self):
-            from .gui import _reveal
-            _reveal(os.path.dirname(pick))
-
-    def _write_one(self, part):
-        """One job's change file: (path, what it said, the error or None)."""
-        import contextlib
-        import io
-        from . import cli_ops
-        folder = os.path.dirname(os.path.abspath(part.path))
-        name = part.batch.get("jobName") or ""
-        argv = [part.path, "--price-batch", part.batch_path]
-        for flag, fname in (("--grades", f"grades-{name}.csv"),
-                            ("--variants", f"variant-queue-{name}.csv")):
-            if os.path.exists(os.path.join(folder, fname)):
-                argv += [flag, os.path.join(folder, fname)]
-        out = io.StringIO()
-        path = os.path.join(folder, f"changes-{name or part.batch.get('jobId') or 'job'}.json")
-        try:
-            with contextlib.redirect_stdout(out):
-                cli_ops.changes_cmd(argv)
-        except (Exception, SystemExit) as exc:              # noqa: BLE001
-            return path, out.getvalue(), exc
-        return path, out.getvalue(), None
+            if p.path in done:
+                p.batch = hb.log(p.batch, "change file written")
+                self._save([p])
+                if p.claim is not None:
+                    p.claim.finish(*p.counts())
 
     # ------------------------------------------------------------ events
 
@@ -1415,12 +1349,15 @@ class PriceBatchTab(ttk.Frame):
             self.state_lbl.configure(text=str(payload), foreground=ui.C["bad"])
 
 
-class _JobsDialog(tk.Toplevel):
+class JobsDialog(tk.Toplevel):
     """Tick the jobs to open together. `.result` is their paths, by name order, or None."""
 
-    def __init__(self, parent, jobs, labels, open_paths=()):
+    def __init__(self, parent, jobs, labels, open_paths=(), title="Open several batches",
+                 text="Click each batch to open, and click again to leave it out. They are priced, "
+                      "checked and graded as one list; each keeps its own files.",
+                 ok="Open together"):
         super().__init__(parent)
-        self.title("Open several batches")
+        self.title(title)
         self.geometry("620x460")
         self.transient(parent)
         self.configure(background=ui.C["bg"])
@@ -1430,9 +1367,8 @@ class _JobsDialog(tk.Toplevel):
         f.pack(fill="both", expand=True)
         f.columnconfigure(0, weight=1)
         f.rowconfigure(1, weight=1)
-        ttk.Label(f, style="Muted.TLabel", wraplength=580, justify="left", text=(
-            "Click each batch to open, and click again to leave it out. They are priced, "
-            "checked and graded as one list; each keeps its own files.")).grid(
+        ttk.Label(f, style="Muted.TLabel", wraplength=580, justify="left",
+                  text=text).grid(
             row=0, column=0, sticky="w", pady=(0, 8))
         wrap, self.tv = ui.tree(f, (("on", "✓", 30, {"anchor": "center"}),
                                     ("name", "Batch", 540, {"stretch": True})),
@@ -1447,7 +1383,7 @@ class _JobsDialog(tk.Toplevel):
         self.tv.bind("<Button-1>", lambda e: self.toggle(self.tv.identify_row(e.y)))
         row = ttk.Frame(f)
         row.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        self.ok = ttk.Button(row, text="Open together", style="Accent.TButton", command=self._ok)
+        self.ok = ttk.Button(row, text=ok, style="Accent.TButton", command=self._ok)
         self.ok.pack(side="right")
         ttk.Button(row, text="Cancel", command=self.destroy).pack(side="right", padx=6)
         self.count = ttk.Label(row, style="Muted.TLabel")

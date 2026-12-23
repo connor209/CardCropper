@@ -234,7 +234,11 @@ the app knows: its grade, the house price and how far it is from the price it ha
 its variant was checked.
 
 Price to move lists the cards whose house price differs; double-click a card for its sold
-prices on Market. Read-only: changes still go through the change file and the extension."""),
+prices on Market. Read-only: changes still go through the change file and the extension.
+
+Several batches ▾: tick the batches, then grade them in one run, or write one file to push
+them all — push-together.json in the Batches folder, picked once in the extension. A batch
+pushed since it was fetched wants fetching again first."""),
 
     "labels": dict(
         label="Stream labels", icon="▭",
