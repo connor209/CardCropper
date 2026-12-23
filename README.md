@@ -867,6 +867,12 @@ list, with a Batch column:
   `push-together.json` in the Batches folder holding all of them, for one pick
   in the extension. It is written over each time.
 
+The CardUploader page's **Several batches ▾** does the first and last of these
+for any batches you tick, without opening them on Price batches: one grading
+run, or every change file written afresh and `push-together.json` with them.
+Either page holds the price of a card regraded or re-printed since it was
+priced: price it again first.
+
 Each batch keeps its own grades, prices, settings and change file, exactly as
 if it had been opened alone. Two jobs that share a SKU are not opened together.
 

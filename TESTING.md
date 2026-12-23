@@ -40,6 +40,7 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] **Grade by eye…** on a fetched job: pictures load (does CardUploader give a
       back image?), keys 1-6 save and move on, zoom, undo, regrade; the Graded
       column and box update.
+- [ ] **Several batches ▾**: Grade by eye… runs across the batches you tick; Write one file to push them all… names `push-together.json`.
 - [ ] Open a batch from a different place (e.g. copy a batch folder
       elsewhere): its scans still show.
 

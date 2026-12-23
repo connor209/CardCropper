@@ -1305,19 +1305,99 @@ def several_batches_checks(work):
         check(win.run.name == "SA", "← went into the refused job")
         win.close()
         # The picker: click to tick, opened by name order.
-        real_wait = price_batch_tab._JobsDialog.wait_window
-        price_batch_tab._JobsDialog.wait_window = lambda self: (
+        real_wait = price_batch_tab.JobsDialog.wait_window
+        price_batch_tab.JobsDialog.wait_window = lambda self: (
             self.toggle("0"), self.toggle("1"), self.toggle("1"), self.toggle("2"), self._ok())
         try:
             jobs = [("S10", "p10", 0), ("S3", "p3", 0), ("S2", "p2", 0)]
-            got = price_batch_tab._JobsDialog(tab, jobs, []).result
+            got = price_batch_tab.JobsDialog(tab, jobs, []).result
         finally:
-            price_batch_tab._JobsDialog.wait_window = real_wait
+            price_batch_tab.JobsDialog.wait_window = real_wait
         check(got == ["p2", "p10"], f"picked {got}")
         check(claims.job_key("SA") == "SA", "")
     finally:
         gate.set()
         house_api.price_cards, house_api.list_rules = real
+        messagebox.askyesno, messagebox.showinfo, messagebox.showerror = real_mb
+        root.destroy()
+
+
+def cu_several_checks(work):
+    """The CardUploader page grades and writes several ticked jobs, and holds a price gone stale."""
+    import json as _json
+    import tkinter as tk
+    from tkinter import messagebox
+    from cardcropper import cu_jobs, eye_grade, folders, house_batch as hb, price_batch_tab, ui, variants
+    from cardcropper.cu_tab import CardUploaderTab
+    paths = {}
+    for code in ("UA", "UB", "UC"):
+        os.makedirs(os.path.join(work, code))
+        paths[code] = os.path.join(work, code, f"job-{code}.json")
+        with open(paths[code], "w", encoding="utf-8") as fh:
+            _json.dump({"jobName": code, "jobId": f"id-{code}", "settings": {"tcg": "pokemon english"},
+                        "results": {"cards": [
+                            {"sku": f"{code}{i}", "title": f"Card{i} {i}/100 NM", "cardName": f"Card{i}",
+                             "variant": "Normal", "condition": "NM", "price": "2.49", "imageUrls": {},
+                             "inventoryId": f"{code}{i}", "skus": [{"variant": "Normal"}]}
+                            for i in (1, 2)]}}, fh)
+    folders.save_settings(grader="Tester", batches_root=work, recent={})
+    # UA was priced at NM.
+    job = variants.load_job(paths["UA"])
+    b = hb.apply_results(hb.new_batch(job), {f"UA{i}": {"suggested_pence": 2099, "n_comps": 9,
+                                                         "decision": "apply"} for i in (1, 2)})
+    pb = hb.save(b, hb.path_for(paths["UA"], "UA"))
+    kept = open(pb, encoding="utf-8").read()
+    said = []
+    real_mb = messagebox.askyesno, messagebox.showinfo, messagebox.showerror
+    messagebox.askyesno = messagebox.showinfo = messagebox.showerror = \
+        lambda t, m, **k: said.append(m) or False
+    real_wait = price_batch_tab.JobsDialog.wait_window
+    root = tk.Tk()
+    try:
+        ui.apply_theme(root)
+        page = tk.Frame(root)
+        page.pack()
+        tab = CardUploaderTab(page)
+        tab.jobs = cu_jobs.local_jobs(work)
+        tab.job_path = ""
+
+        def tick(*codes):
+            def pick(dlg):
+                for i, (n, _, _) in enumerate(dlg.jobs):
+                    if (n in codes) != (str(i) in dlg.on):
+                        dlg.toggle(str(i))
+                dlg._ok()
+            price_batch_tab.JobsDialog.wait_window = pick
+        tick("UB", "UA")
+        tab.grade_several()
+        root.update()
+        win = next(w for w in root.winfo_children() if isinstance(w, eye_grade.EyeGrader))
+        check([r.name for r in win.runs] == ["UA", "UB"] and win._card()["sku"] == "UA1", "the run")
+        win.claims_api = {"get": lambda p: {}, "post": lambda p, x: None}
+        for g in ("MP", "NM", "LP", "NM"):
+            win.grade(g)
+        win.close()
+
+        tick("UA", "UB", "UC")
+        tab.write_several()
+        with open(os.path.join(work, hb.TOGETHER_FILE), encoding="utf-8") as fh:
+            files = _json.load(fh)["files"]
+        got = {f["jobId"]: {(c["sku"], c["field"]): c["value"] for c in f["changes"]} for f in files}
+        # UA1 was priced as NM and is now MP: its condition goes, its price is held.
+        check(got == {"id-UA": {("UA1", "condition"): "MP", ("UA2", "price"): "20.99"},
+                      "id-UB": {("UB1", "condition"): "LP"}}, f"together {got}")
+        check(hb.TOGETHER_FILE in said[-1] and "left out: no grades" in said[-1], f"said {said}")
+        check(open(pb, encoding="utf-8").read() == kept, "the Price batches file was rewritten")
+
+        # Only one with anything in it: its own file is the one to pick.
+        tick("UB", "UC")
+        tab.write_several()
+        check("changes-UB.json" in said[-1] and hb.TOGETHER_FILE not in said[-1], said[-1])
+        tick("UC")
+        tab.write_several()
+        check("Nothing to write yet" in said[-1], said[-1])
+    finally:
+        price_batch_tab.JobsDialog.wait_window = real_wait
         messagebox.askyesno, messagebox.showinfo, messagebox.showerror = real_mb
         root.destroy()
 
@@ -1652,6 +1732,7 @@ def window_checks():
     one_push_checks(tempfile.mkdtemp(prefix="cc-onepush-"))
     several_batches_checks(tempfile.mkdtemp(prefix="cc-several-"))
     fetch_several_checks()
+    cu_several_checks(tempfile.mkdtemp(prefix="cc-cusev-"))
     grade_undo_checks(tempfile.mkdtemp(prefix="cc-gundo-"))
     from cardcropper import gui, guide, ui, updater
     import cardcropper.shell as shell_mod
