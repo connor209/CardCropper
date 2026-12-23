@@ -659,7 +659,11 @@ CardUploader code:
 
 The next code is the one after the **highest** code CardUploader already
 holds, empty batches included (batch `IP` exists and is empty; it still
-counts), so a code is never reused. That list comes from CardUploader's batch
+counts), and after any code already given out on this computer or in a
+manifest under the Batches folder, so making batches twice from one saved
+history does not repeat a code. A folder already made into a batch is refused
+unless its own code is put in Codes. **On two computers**, save the history
+again before making batches: neither sees codes the other has not uploaded. That list comes from CardUploader's batch
 history: save it with the extension's **Save batch history** and pass it as
 `--history`, or set `CARDUPLOADER_TOKEN` and use `--fetch-history`. Without
 one or the other it refuses to pick codes — a reused code puts two cards
@@ -841,7 +845,15 @@ Then work the list, card by card or in bulk:
   and the change file leaves it alone, since the listing keeps its price.
   Copies of one card in the same job (one catalogue SKU) are one listing:
   only the first by SKU is priced, the rest show "Another copy" and take its
-  price in the change file (a price typed on a copy goes on the first).
+  price in the change file (a price typed on a copy goes on the first). A card
+  your grade or printing changes leaves that listing: it is priced on its own,
+  or with the copies changed the same way.
+- **HOLD** — a card on HOLD (by grade, or on the Variants page) sends nothing:
+  no price, condition or printing. The change file's summary names it. It does
+  not stop you listing it on CardUploader, so leave it out there.
+- **NM £15+: check in hand** — the Show box lists NM cards going up at £15 or
+  more. Look at each, then **Selected → Checked in hand**. Home counts the ones
+  left, and writing the change file names them; it does not hold them back.
 - **Pictures** — the card panel shows your scan, CardUploader's catalogue
   picture and the sold listing selected below, side by side. Comp Finder's
   sales carry no picture, so the sale's is read off its eBay page once and
@@ -1040,7 +1052,9 @@ double-click) prints it again.
 ### Two computers: who has which job
 
 When two people grade and price on two computers (one Comp Finder sign-in,
-no shared folder), Comp Finder keeps a note of who is working on which
+no shared folder), only who has a job travels between them, not the grades or
+prices: opening a job on Price batches that was graded on the other computer
+warns that its grades are not here. Comp Finder keeps a note of who is working on which
 CardUploader job, so nobody does a job twice without knowing:
 
 - **Opening a job claims it** for that stage: Grade by eye claims the

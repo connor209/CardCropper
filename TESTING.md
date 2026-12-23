@@ -53,6 +53,10 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] ＋ Rule for this card…: saved, the card is priced again, the left-out sales say "your rule".
 - [ ] 👍 / 👎 say they were kept.
 - [ ] Selected ▾ edits only the selected rows on screen.
+- [ ] Two copies of a card, one graded NM and one HP: each is priced on its own.
+- [ ] A card on HOLD shows On HOLD, and the change file's summary names it as not sent.
+- [ ] NM at £15+: Home counts it; Show → NM £15+, Selected → Checked in hand clears it.
+- [ ] Open a batch graded on the other computer: it warns before opening.
 - [ ] Write change file: only Ready / Checked prices go; held cards are named. Apply with the extension.
 
 - [ ] CardUploader jobs…: select several jobs, Fetch job data once — all are saved.

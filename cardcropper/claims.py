@@ -133,6 +133,28 @@ def warning(by_stage, stage, job_name="", me=None, now=None):
             f"on the same cards.")
 
 
+def graded_elsewhere(by_stage, job_name, graded_here, me=None):
+    """
+    A warning when another computer has graded more of this job than the
+    `graded_here` grades this one holds, else ''. Claims travel between the
+    computers; the grades themselves do not.
+    """
+    row = (by_stage or {}).get("grading")
+    if not row or row.get("computer") == (computer() if me is None else me):
+        return ""
+    try:
+        done = int(row.get("done_count") or 0)
+    except (TypeError, ValueError):
+        done = 0
+    if row.get("state") == "done":
+        done = max(done, 1)
+    if done <= graded_here:
+        return ""
+    person = row.get("who") or row.get("computer") or "Someone"
+    return (f"{person} graded {job_name or 'this job'} on {row.get('computer') or 'another computer'}"
+            f" ({done} card(s)), but this computer has {graded_here or 'none'} of the grades.")
+
+
 class Claim:
     """
     This window's claim on one job at one stage. Every call goes to Comp
