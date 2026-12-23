@@ -14,6 +14,11 @@ keyed here replaces this window's earlier grade for the card (so a slip can
 be corrected), while a Grade-tab pass is kept and the worse of the two still
 wins. No measurements and no panel rules: the one house rule checked is the
 crease — a note that mentions one cannot go with a grade better than HP.
+
+Given several jobs it is one run: after the last card of one comes the first
+ungraded card of the next. Each job is still its own (`_Run`): its grades
+file, printings and claim, which is taken when the run reaches the job and
+let go when it moves on.
 """
 
 import csv
@@ -154,21 +159,25 @@ def _cached_path(src):
     return p if os.path.exists(p) else ""
 
 
-class EyeGrader(tk.Toplevel):
-    def __init__(self, master, job_path, job, start_sku=None, on_change=None, claims_api=None):
-        super().__init__(master)
-        self.title(f"Grade by eye — {job.get('jobName', '')}")
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        self.geometry(f"{min(1280, sw - 80)}x{min(860, sh - 100)}")
-        self.minsize(900, 560)
-        self.configure(background=ui.C["bg"])
+class _Run:
+    """One job in the grading window: its cards and what has been decided about them."""
+
+    def __init__(self, job_path, job):
         self.job_path, self.job = job_path, job
-        self.on_change = on_change
+        self.name = job.get("jobName") or job.get("jobId") or ""
         self.cards = variants.job_cards(job)
-        self.path = grades_file(job_path, job)
-        self.local = local_scans(job_path, job)
-        self.grader = grader_name(self)
-        self.game, self.line = game_line(job)
+        self.loaded = False
+        self.claim = None
+        self.ready = False          # the claim question is answered: say how far it has got
+        self.refused = False        # somebody else is grading it, and it was left to them
+
+    def load(self):
+        if self.loaded:
+            return
+        self.loaded = True
+        self.path = grades_file(self.job_path, self.job)
+        self.local = local_scans(self.job_path, self.job)
+        self.game, self.line = game_line(self.job)
         # Grades keyed here before the game was read from the job were filed
         # as Pokémon: put them under the job's own game.
         from . import library
@@ -177,38 +186,113 @@ class EyeGrader(tk.Toplevel):
         self.done = eye_grades(self.path)
         self.others = {s: g for s, (g, _, _) in grading.final_grades(
             [r for r in grading.read_grades(self.path) if r.get("source") != SOURCE]).items()}
+        self.chosen = variants.chosen_variants(self.job_path, self.job)   # sku -> printing decided
+
+    def first_ungraded(self):
+        """The index of the first card not graded here, or None."""
+        self.load()
+        return next((n for n, c in enumerate(self.cards) if c.get("sku") not in self.done), None)
+
+
+class EyeGrader(tk.Toplevel):
+    def __init__(self, master, job_path, job, start_sku=None, on_change=None, claims_api=None,
+                 jobs=None):
+        """`jobs`: [(job_path, job)] to grade as one run, starting in `job_path`'s."""
+        super().__init__(master)
+        self.runs = [_Run(p, j) for p, j in jobs or [(job_path, job)]]
+        self.run_index = next((i for i, r in enumerate(self.runs) if r.job_path == job_path), 0)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"{min(1280, sw - 80)}x{min(860, sh - 100)}")
+        self.minsize(900, 560)
+        self.configure(background=ui.C["bg"])
+        self.on_change = on_change
+        self.grader = grader_name(self)
         self.undo_stack = []
-        self.chosen = variants.chosen_variants(job_path, job)   # sku -> printing decided
         self.images = {}            # src -> PIL image (or None when it failed)
         self.events = queue.Queue()
         self.photos = {}
         self.zoom = {}              # face -> (fx, fy) zoomed on that point, or absent
         self.index = 0
+        # Who else is grading a job (claims.py): asked as the run reaches it,
+        # warned about, never refused. `claims_api` is {get, post} in tests.
+        self.claims_api = claims_api or {}
+        self.claim_events = queue.Queue()
         self._build()
-        i = next((n for n, c in enumerate(self.cards) if c.get("sku") == start_sku), None)
+        first = self.runs[self.run_index]
+        i = next((n for n, c in enumerate(first.cards) if c.get("sku") == start_sku), None)
         if i is None:
-            i = next((n for n, c in enumerate(self.cards) if c.get("sku") not in self.done), 0)
-        self.go(i)
+            i = first.first_ungraded()
+        if i is None:                                       # all graded: on to one that is not
+            nxt = self._next_ungraded_run()
+            if nxt is not None:
+                self.run_index = nxt
+            i = self.runs[self.run_index].first_ungraded() or 0
+        self._enter(self.run_index, i)
         self.after(100, self._poll)
         self.bind("<Key>", self._key)
         self.bind("<Left>", lambda _e: self._nav(-1))
         self.bind("<Right>", lambda _e: self._nav(1))
         self.bind("<Control-z>", self.undo)
         self.focus_set()
-        # Who else is grading this job (claims.py): asked once the window is
-        # up, warned about, never refused. `claims_api` is {get, post} in tests.
-        api = claims_api or {}
-        self.claim = claims.Claim(job.get("jobName") or job.get("jobId") or "", "grading",
-                                  post=api.get("post"))
-        self.claim_ready = False
-        self.claim_events = queue.Queue()
         self.protocol("WM_DELETE_WINDOW", self.close)
-        names = [job.get("jobName") or job.get("jobId") or ""]
-        if api:
-            self.claim_events.put(claims.fetch(names, get=api.get("get")))
-        else:
-            threading.Thread(target=lambda: self.claim_events.put(claims.fetch(names)),
-                             daemon=True).start()
+
+    # ------------------------------------------------------------ from job to job
+
+    def _enter(self, i, index):
+        """Put job `i` of the run in the window, at card `index`."""
+        run = self.runs[i]
+        run.load()
+        left = getattr(self, "run", None)
+        if left is not None and left is not run:
+            self._let_go(left)
+        self.run, self.run_index = run, i
+        self.job_path, self.job, self.cards = run.job_path, run.job, run.cards
+        self.path, self.local, self.game, self.line = run.path, run.local, run.game, run.line
+        self.done, self.others, self.chosen = run.done, run.others, run.chosen
+        if run.claim is None:
+            run.claim = claims.Claim(run.name, "grading", post=self.claims_api.get("post"))
+            if self.claims_api:
+                self.claim_events.put((run, claims.fetch([run.name], get=self.claims_api.get("get"))))
+            else:
+                threading.Thread(target=lambda: self.claim_events.put((run, claims.fetch([run.name]))),
+                                 daemon=True).start()
+        self.claim = run.claim
+        where = f" (batch {i + 1} of {len(self.runs)})" if len(self.runs) > 1 else ""
+        self.title(f"Grade by eye — {run.name}{where}")
+        self.go(index)
+        self._touch(force=left is not run)
+
+    def _let_go(self, run):
+        """Moving on from a job: a part-graded one is free, with its progress."""
+        if run.ready:
+            run.claim.flush()
+            run.claim.release(*self._graded_count(run))
+
+    def _next_ungraded_run(self):
+        """The next job round the run with a card not graded here, or None."""
+        n = len(self.runs)
+        for step in range(1, n):
+            i = (self.run_index + step) % n
+            if not self.runs[i].refused and self.runs[i].first_ungraded() is not None:
+                return i
+        return None
+
+    def _step_run(self, step):
+        """The next job that way with cards in it, or None at the end of the run."""
+        i = self.run_index + step
+        while 0 <= i < len(self.runs):
+            if not self.runs[i].refused and self.runs[i].cards:
+                return i
+            i += step
+        return None
+
+    def next_batch(self):
+        i = self._step_run(1)
+        if i is None:
+            self.status.configure(text="This is the last batch.", foreground=ui.C["muted"])
+            return
+        self._enter(i, self.runs[i].first_ungraded() or 0)
+        self.focus_set()
 
     # ------------------------------------------------------------ layout
 
@@ -295,6 +379,10 @@ class EyeGrader(tk.Toplevel):
 
         nav = ttk.Frame(side)
         nav.grid(row=10, column=0, sticky="ew", pady=(10, 0))
+        if len(self.runs) > 1:
+            b = ttk.Button(nav, text="Next batch ▶", style="Ghost.TButton", command=self.next_batch)
+            b.pack(side="bottom", anchor="w", pady=(4, 0))
+            ui.tip(b, "Leave this batch here and go to the next one's first ungraded card.")
         for text, cmd, tiptext in (("◀ Back", lambda: self._nav(-1), "Previous card (←)."),
                                    ("Skip ▶", lambda: self._nav(1), "Next card, no grade (→)."),
                                    ("Undo", self.undo, "Take back the last grade (Ctrl+Z).")):
@@ -425,11 +513,19 @@ class EyeGrader(tk.Toplevel):
     def _nav(self, step):
         if isinstance(self.focus_get(), (tk.Entry, ttk.Entry)):
             return
-        self.go(self.index + step)
+        i = self.index + step
+        if not 0 <= i < len(self.cards):                    # over the edge: the job beside it
+            beside = self._step_run(step)
+            if beside is not None:
+                self._enter(beside, 0 if step > 0 else len(self.runs[beside].cards) - 1)
+                return
+        self.go(i)
 
     def _progress(self):
         n = sum(1 for c in self.cards if c.get("sku") in self.done)
-        self.progress.configure(text=f"Card {self.index + 1} of {len(self.cards)}  ·  "
+        where = f"{self.run.name} ({self.run_index + 1} of {len(self.runs)})  ·  " \
+            if len(self.runs) > 1 else ""
+        self.progress.configure(text=f"{where}Card {self.index + 1} of {len(self.cards)}  ·  "
                                      f"{n} graded here")
 
     # ------------------------------------------------------------ pictures
@@ -449,21 +545,30 @@ class EyeGrader(tk.Toplevel):
 
     # ------------------------------------------------------------ who else
 
-    def _claim_checked(self, by_job):
-        msg = claims.warning(by_job.get(self.claim.key), "grading", self.claim.name)
+    def _claim_checked(self, run, by_job):
+        msg = claims.warning(by_job.get(run.claim.key), "grading", run.claim.name)
         if msg and not messagebox.askyesno("Already being graded", msg, parent=self):
-            self.close(release=False)
+            run.refused = True
+            if run is not self.run:
+                return
+            i = self._next_ungraded_run()
+            if i is None:
+                self.close()
+            else:
+                self._enter(i, self.runs[i].first_ungraded())
             return
-        self.claim_ready = True
-        self._touch(force=True)
+        run.ready = True
+        if run is self.run:
+            self._touch(force=True)
 
-    def _graded_count(self):
-        skus = {c.get("sku") for c in self.cards}
-        return len((set(self.done) | set(self.others)) & skus), len(skus)
+    def _graded_count(self, run=None):
+        run = run or self.run
+        skus = {c.get("sku") for c in run.cards}
+        return len((set(run.done) | set(run.others)) & skus), len(skus)
 
     def _touch(self, force=False):
         """Tell the claim how far grading has got; every card graded finishes it."""
-        if not getattr(self, "claim_ready", False):
+        if not self.run.ready:
             return
         done, total = self._graded_count()
         if total and done >= total:
@@ -471,17 +576,15 @@ class EyeGrader(tk.Toplevel):
         else:
             self.claim.update("working", done, total, force=force)
 
-    def close(self, release=True):
+    def close(self):
         """Closing before every card is graded leaves the job for the other person, with its progress."""
-        if release and getattr(self, "claim_ready", False):
-            self.claim.flush()
-            self.claim.release(*self._graded_count())
+        self._let_go(self.run)
         self.destroy()
 
     def _poll(self):
         try:
             while True:
-                self._claim_checked(self.claim_events.get_nowait())
+                self._claim_checked(*self.claim_events.get_nowait())
         except queue.Empty:
             pass
         except tk.TclError:
@@ -606,7 +709,7 @@ class EyeGrader(tk.Toplevel):
                                   text="Could not save: the grades file is open in another "
                                        "program (Excel?). Close it there and key it again.")
             return
-        self.undo_stack.append((sku, self.index, old, self.done.get(sku)))
+        self.undo_stack.append((self.run_index, sku, self.index, old, self.done.get(sku)))
         self.done[sku] = (g, note)
         self._to_library(c, g, note)
         self._touch()
@@ -614,8 +717,29 @@ class EyeGrader(tk.Toplevel):
                               foreground=ui.GRADE_COLOURS.get(g, ui.C["ok"]))
         if self.on_change:
             self.on_change()
-        self.go(self._next_index())
+        self._advance()
         self.focus_set()
+
+    def _advance(self):
+        """On to the next card, and from the end of one job into the next."""
+        if self.only_var.get():
+            if self.run.first_ungraded() is None:
+                i = self._next_ungraded_run()
+                if i is not None:
+                    was = self.run.name
+                    self._enter(i, self.runs[i].first_ungraded())
+                    self.status.configure(text=f"{was}: all graded ✓  Now {self.run.name}.",
+                                          foreground=ui.C["ok"])
+                    return
+        elif self.index + 1 >= len(self.cards):
+            i = self._step_run(1)
+            if i is not None:
+                was = self.run.name
+                self._enter(i, 0)
+                self.status.configure(text=f"End of {was}. Now {self.run.name}.",
+                                      foreground=ui.C["ok"])
+                return
+        self.go(self._next_index())
 
     def _next_index(self):
         n = len(self.cards)
@@ -625,7 +749,8 @@ class EyeGrader(tk.Toplevel):
             j = (self.index + step) % n
             if self.cards[j].get("sku") not in self.done:
                 return j
-        self.status.configure(text=f"All {n} cards are graded. ✓", foreground=ui.C["ok"])
+        self.status.configure(text=f"All {n} cards are graded. ✓" if len(self.runs) == 1 else
+                              "Every batch is graded. ✓", foreground=ui.C["ok"])
         return self.index
 
     def _to_library(self, c, g, note):
@@ -647,7 +772,9 @@ class EyeGrader(tk.Toplevel):
         if not self.undo_stack:
             self.status.configure(text="Nothing to undo.", foreground=ui.C["muted"])
             return "break"
-        sku, index, old, before = self.undo_stack.pop()
+        run_index, sku, index, old, before = self.undo_stack.pop()
+        if run_index != self.run_index:
+            self._enter(run_index, index)
         take_back(self.path, sku, old)
         if before:
             self.done[sku] = before

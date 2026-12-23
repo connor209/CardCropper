@@ -317,6 +317,21 @@ def change_mark_checks():
           f"a grade taken back: {r1['condition']} {r1['graded']}")
 
 
+def late_answer_checks():
+    """An answer asked at one condition is not given to a card graded another since."""
+    j = job()
+    b = hb.new_batch(j)
+    asked = {r["sku"]: hb.card_for_row(r, b["settings"]) for r in b["rows"]}
+    b, _, _ = hb.merge_job(b, j, grades={"KQ1": "MP"})
+    out = {s: answer(s, 2099) for s in asked}
+    rows = {r["sku"]: r for r in hb.apply_results(b, out, asked)["rows"]}
+    check(rows["KQ1"]["comps"] is None and rows["KQ1"]["price"] is None, "MP card took the NM price")
+    check(rows["KQ2"]["price"] == 2099, "an unchanged card lost its answer")
+    # CardUploader's own price moving is not another question.
+    moved = dict(b, rows=[dict(r, current=1) for r in b["rows"]])
+    check(hb.still_asked(moved["rows"][1], b["settings"], asked[moved["rows"][1]["sku"]]), "current price")
+
+
 def client_checks():
     calls = []
 
@@ -376,6 +391,7 @@ def main():
         variant_checks(work)
         join_checks()
         change_mark_checks()
+        late_answer_checks()
         client_checks()
     finally:
         shutil.rmtree(work, ignore_errors=True)

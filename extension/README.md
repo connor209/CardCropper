@@ -46,6 +46,14 @@ CardUploader page, exactly as the batch page would make it.
      for "Synced" (about 30-60 s), then re-reads the job and reports every
      field that does not read back as sent.
 
+**Several batches at once.** Pick several change files, or CardCropper's
+`push-together.json` (Price batches writes it when several batches are open).
+Every batch is read and shown in one diff, then **Apply** takes them one at a
+time. Each after the first is read again before it is sent, and not sent if it
+no longer matches its diff. An error, or a card that does not read back as
+sent, ends the run: the batches after it are not begun, and are named. Picking
+the file again carries on — cards already done are refused as already changed.
+
 Only the SKUs in the change file are touched. A condition or variant change
 carries the TCGplayer SKU for the new variant × condition (from the card's
 `skus[]`) and the current title with only the variant words and/or the

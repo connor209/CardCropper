@@ -58,16 +58,17 @@ class JobsWindow(tk.Toplevel):
         wrap, self.tv = ui.tree(f, (("name", "Job", 120), ("created", "Created", 150),
                                     ("cards", "Cards", 60, {"anchor": "e"}),
                                     ("where", "Will be saved in", 380, {"stretch": True})),
-                                height=12)
+                                height=12, selectmode="extended")
         wrap.grid(row=3, column=0, columnspan=4, sticky="nsew", pady=(10, 0))
         self.tv.bind("<Double-1>", lambda _e: self.fetch())
-        ui.tip(self.tv, "Your jobs, newest first. Double-click one to fetch its data.")
+        ui.tip(self.tv, "Your jobs, newest first. Double-click one to fetch its data, or select "
+                        "several (Shift/Ctrl) and press Fetch job data.")
         row = ttk.Frame(f)
         row.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(8, 0))
         self.fetch_btn = ttk.Button(row, text="Fetch job data", style="Accent.TButton",
                                     command=self.fetch)
         self.fetch_btn.pack(side="left")
-        ui.tip(self.fetch_btn, "Save the selected job's data as job-<name>.json beside its "
+        ui.tip(self.fetch_btn, "Save each selected job's data as job-<name>.json beside its "
                                "batch, ready for Variants, Batch & price and Batches.")
         self.status = ttk.Label(row, style="Muted.TLabel", wraplength=620, justify="left")
         self.status.pack(side="left", padx=(12, 0))
@@ -107,9 +108,26 @@ class JobsWindow(tk.Toplevel):
         if not sel:
             self.status.configure(text="Select a job first.", foreground=ui.C["warn"])
             return
-        job, token = self.jobs[sel[0]], self._token()
-        self._run(f"Fetching {job['name']}…",
-                  lambda: ("saved", cu_jobs.fetch_job(job, token)))
+        jobs, token = [self.jobs[i] for i in sel], self._token()
+        self.fetch_btn.configure(state="disabled")
+
+        def run():
+            saved, failed = [], []
+            for n, job in enumerate(jobs, 1):
+                self.events.put(("say", f"Fetching {job['name']} ({n} of {len(jobs)})…"))
+                try:
+                    saved.append(cu_jobs.fetch_job(job, token))
+                except carduploader_api.NotSignedIn as exc:
+                    if not saved:
+                        raise
+                    failed.append(f"{job['name']}: {exc}")
+                    break                                   # nor would the rest be answered
+                except Exception as exc:                    # noqa: BLE001
+                    if len(jobs) == 1:
+                        raise
+                    failed.append(f"{job['name']}: {exc}")
+            return ("saved", (saved, failed, len(jobs)))
+        self._run(f"Fetching {jobs[0]['name']}…", run)
 
     def collect(self):
         self._run("Looking in Downloads…", lambda: ("collected", cu_jobs.collect_downloads()))
@@ -118,6 +136,10 @@ class JobsWindow(tk.Toplevel):
         try:
             while True:
                 kind, payload = self.events.get_nowait()
+                if kind == "say":
+                    self.status.configure(text=payload, foreground=ui.C["muted"])
+                    continue
+                self.fetch_btn.configure(state="normal")
                 if kind == "err":
                     text = str(payload)
                     if isinstance(payload, carduploader_api.NotSignedIn):
@@ -143,9 +165,15 @@ class JobsWindow(tk.Toplevel):
                     self.status.configure(text=f"{len(data)} job(s).",
                                           foreground=ui.C["muted"])
                 elif what == "saved":
-                    self.status.configure(text=f"Saved {data}", foreground=ui.C["ok"])
-                    if self.on_fetched:
-                        self.on_fetched(data)
+                    saved, failed, asked = data
+                    text = f"Saved {saved[0]}" if asked == 1 else \
+                        f"Saved {len(saved)} of {asked} jobs." + (
+                            " Not fetched — " + "; ".join(failed) if failed else
+                            " Open them together with Open several… on Price batches.")
+                    self.status.configure(text=text, foreground=ui.C["bad" if failed else "ok"])
+                    for path in saved:
+                        if self.on_fetched:
+                            self.on_fetched(path)
                 else:
                     self.status.configure(
                         text=(f"Filed {len(data)} file(s): " + "; ".join(

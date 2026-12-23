@@ -775,7 +775,7 @@ def price_batch_checks(work):
         check(len(tab.tv.get_children()) == 5, "the job's cards are not listed")
         check(os.path.exists(os.path.join(folder, "pricebatch-KP.json")), "batch not saved beside the job")
         tab.price("unpriced")
-        wait(lambda: not tab._busy() and tab.batch["rows"][0].get("comps"))
+        wait(lambda: not tab._busy() and tab.rows[0].get("comps"))
         wait(lambda: "Priced" in str(tab.state_lbl.cget("text")))
         check(len(sent) == 3 and sent[0]["name"] == "Card1" and sent[0]["number"] == "1/100",
               f"fields form not sent: {sent[:1]}")
@@ -856,9 +856,9 @@ def price_batch_checks(work):
         check(any("held KP3" in m for m in said), f"the held card is not named: {said}")
 
         # Reopening keeps the work.
-        tab.batch = None
+        tab.parts = []
         tab.load(job_path)
-        wait(lambda: tab.batch is not None)
+        wait(lambda: tab.parts)
         check(tab._row("KP2")["price"] == 1249, "work lost on reopening")
     finally:
         house_api.price_cards, house_api.reprice, house_api.list_rules = real
@@ -993,12 +993,12 @@ def claim_checks(work):
         tab.claims_api = api
         tab.load(job_path)
         pump(1.5)
-        check(asked and "already pricing KC" in asked[-1] and tab.batch is None and not sent,
+        check(asked and "already pricing KC" in asked[-1] and not tab.parts and not sent,
               f"price batch opened over a claim: {asked} {sent}")
         answer[0] = True
         tab.load(job_path)
         pump(1.5)
-        check(tab.batch is not None and sent and sent[-1]["stage"] == "pricing"
+        check(tab.parts and sent and sent[-1]["stage"] == "pricing"
               and sent[-1]["state"] == "working" and sent[-1]["total"] == 2, f"pricing claim {sent}")
         tab.on_exit()
         check(sent[-1]["state"] == "released", "closing the app did not let go of the job")
@@ -1064,9 +1064,9 @@ def one_push_checks(work):
                 _time.sleep(0.02)
             root.update()
         tab.load(job_path)
-        wait(lambda: tab.batch is not None)
+        wait(lambda: tab.parts)
         tab.price("unpriced")
-        wait(lambda: not tab._busy() and all(r.get("comps") for r in tab.batch["rows"]))
+        wait(lambda: not tab._busy() and all(r.get("comps") for r in tab.rows))
         check(priced[0] == [("KO1", "LP", "Normal"), ("KO2", "LP", "Normal")], priced)
 
         # Grade KO1 as NM and switch KO2 to reverse holo, in Grade by eye opened here.
@@ -1080,7 +1080,7 @@ def one_push_checks(work):
         win.grade("LP")
         win.close()
         wait(lambda: len(priced) >= 2 and not tab._busy()
-             and all(r.get("comps") for r in tab.batch["rows"]), 15)
+             and all(r.get("comps") for r in tab.rows), 15)
         check(sorted(priced[-1]) == [("KO1", "NM", "Normal"), ("KO2", "LP", "Reverse Holofoil")],
               f"not priced again as graded / re-printed: {priced}")
         st = {tab.tv.set(i, "sku"): (tab.tv.set(i, "cond"), tab.tv.set(i, "title")) for i in tab.tv.get_children()}
@@ -1102,6 +1102,257 @@ def one_push_checks(work):
     finally:
         house_api.price_cards, house_api.list_rules = real
         messagebox.askyesno, messagebox.showinfo, messagebox.showerror = real_mb
+        root.destroy()
+
+
+def several_batches_checks(work):
+    """Several jobs as one list, one grading run and one file to push — each keeping its own files."""
+    import json as _json
+    import threading
+    import time as _time
+    import tkinter as tk
+    from tkinter import messagebox
+    from cardcropper import claims, cu_jobs, eye_grade, folders, house_api, house_batch, pipeline, price_batch_tab, ui
+    from cardcropper.price_batch_tab import PriceBatchTab
+
+    def make(code, sub=None):
+        folder = os.path.join(work, "sev", sub or code)
+        os.makedirs(folder, exist_ok=True)
+        cards = [{"sku": f"{code}{i}", "title": f"Card{i} {i}/100 Set Pokemon NM", "cardName": f"Card{i}",
+                  "cardnumber": f"{i}/100", "setName": "Set", "variant": "Normal", "condition": "NM",
+                  "price": "2.49", "inventoryId": f"{code}-i{i}", "imageUrls": {},
+                  "skus": [{"variant": "Normal", "condition": "Near Mint"}]} for i in (1, 2)]
+        path = os.path.join(folder, f"job-{code}.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            _json.dump({"jobName": code, "jobId": f"id-{code}", "settings": {"tcg": "pokemon english"},
+                        "results": {"cards": cards}}, fh)
+        return path
+    a, b, c = make("SA"), make("SB"), make("SC")
+    twin = make("SA", "twin")
+    root_dir = os.path.join(work, "sev")
+    folders.save_settings(grader="Tester", batches_root=root_dir, recent={})
+    for path, code in ((a, "SA"), (b, "SB"), (c, "SC"), (twin, "SA")):
+        check(os.path.exists(path), code)
+
+    gate, asked = threading.Event(), []
+    gate.set()
+    real = house_api.price_cards, house_api.list_rules
+
+    def fake_price(cs, **kw):
+        asked.append({x["sku"]: x["condition"] for x in cs})
+        gate.wait(10)
+        return {x["sku"]: {"sku": x["sku"], "suggested_pence": 999 if x["condition"] == "NM" else 499,
+                           "n_comps": 6, "decision": "apply", "sales": [], "rule_key": "v1|x"} for x in cs}
+    house_api.price_cards = fake_price
+    house_api.list_rules = lambda: ([], {}, "")
+    said, answers = [], {}
+    real_mb = messagebox.askyesno, messagebox.showinfo, messagebox.showerror
+    messagebox.askyesno = lambda t, m, **k: said.append(m) or answers.get(t, False)
+    messagebox.showinfo = messagebox.showerror = lambda t, m, **k: said.append(m)
+    sent = []
+    held = []          # claims somebody else has
+    api = {"get": lambda p: {"ok": True, "claims": held}, "post": lambda p, x: sent.append(x)}
+
+    def states(stage):
+        out = {}
+        for x in sent:
+            if x["stage"] == stage:
+                out[x["job_key"]] = x["state"]
+        return out
+    root = tk.Tk()
+    try:
+        ui.apply_theme(root)
+        page = tk.Frame(root)
+        page.pack()
+        tab = PriceBatchTab(page)
+        tab.claims_api = api
+
+        def wait(cond, what, secs=10):
+            end = _time.time() + secs
+            while _time.time() < end and not cond():
+                root.update()
+                _time.sleep(0.02)
+            root.update()
+            check(cond(), f"never happened: {what}; {tab.state_lbl.cget('text')} {said}")
+
+        tab.load_many([a, b, c, a])
+        wait(lambda: len(tab.parts) == 3, "three batches open")
+        check(len(tab.tv.get_children()) == 6 and "batch" in tab.tv["displaycolumns"]
+              and tab.tv.set("SB1", "batch") == "SB", "not one list with a Batch column")
+        check("SA + SB + SC" in tab.summary.cget("text") and "3 batches" in tab.job_box.get(),
+              tab.job_box.get())
+        check(states("pricing") == {"SA": "working", "SB": "working", "SC": "working"}, f"claims {sent}")
+
+        # An edit lands only in the batch that holds the card.
+        before = open(tab.parts[0].batch_path, encoding="utf-8").read()
+        tab.focus_sku = "SB2"
+        tab._show_card()
+        tab.price_var.set("7.49")
+        tab.set_price()
+        saved = {r["sku"]: r["price"] for r in house_batch.load(tab.parts[1].batch_path)["rows"]}
+        check(saved == {"SB1": None, "SB2": 749}, f"SB saved {saved}")
+        check(open(tab.parts[0].batch_path, encoding="utf-8").read() == before, "SA's file was touched")
+
+        # A card graded while its price is on the way is never given the other
+        # condition's price: it is asked again. And typing is not wiped by answers.
+        gate.clear()
+        tab.price("unpriced")
+        wait(lambda: asked, "pricing began")
+        check(asked[0] == {s: "NM" for s in ("SA1", "SA2", "SB1", "SB2", "SC1", "SC2")}, asked)
+        run = [(p.path, p.job) for p in tab.parts]
+        win = eye_grade.EyeGrader(root, a, tab.parts[0].job, on_change=tab._graded_elsewhere,
+                                  claims_api=api, jobs=run)
+        for _ in range(20):
+            root.update()
+            _time.sleep(0.02)
+        check("SA (1 of 3)" in win.progress.cget("text"), win.progress.cget("text"))
+        win.grade("MP")                                      # SA1
+        win.grade("NM")                                      # SA2 — the last of SA
+        check(win.run.name == "SB" and win._card()["sku"] == "SB1", "did not run on into SB")
+        check("SA: all graded" in win.status.cget("text"), win.status.cget("text"))
+        win.undo()                                          # back over the join
+        check(win.run.name == "SA" and win._card()["sku"] == "SA2" and "SA2" not in win.done,
+              "undo did not go back into SA")
+        win.grade("NM")
+        for _ in range(10):
+            root.update()
+            _time.sleep(0.02)
+        win.grade("LP")                                      # SB1
+        win._nav(1)                                         # SB2 skipped: over the edge to SC
+        check(win.run.name == "SC" and win.index == 0, "→ at the end did not go to SC")
+        check(states("grading")["SA"] == "done" and states("grading")["SB"] == "released",
+              f"grading claims {states('grading')}")
+        win._nav(-1)
+        check(win._card()["sku"] == "SB2", "← did not go back to SB")
+        for code, want in (("SA", {"SA1": "MP", "SA2": "NM"}), ("SB", {"SB1": "LP"})):
+            got = {s: g for s, (g, _) in eye_grade.eye_grades(
+                os.path.join(root_dir, code, f"grades-{code}.csv")).items()}
+            check(got == want, f"{code}'s grades file {got}")
+        win.close()
+        tab.pick_up_changes()
+        check(tab.again == {"SA1", "SB1"}, f"to ask again: {tab.again}")
+        tab.focus_sku = "SC1"
+        tab.tv.selection_set("SC1")
+        root.update()
+        gate.set()
+        wait(lambda: len(asked) >= 2 and not tab._busy() and all(r.get("comps") for r in tab.rows),
+             "graded cards priced again")
+        check(asked[1] == {"SA1": "MP", "SB1": "LP"} and len(asked) == 2, f"asked {asked}")
+        got = {r["sku"]: r["price"] for r in tab.rows}
+        check(got == {"SA1": 499, "SA2": 999, "SB1": 499, "SB2": 749, "SC1": 999, "SC2": 999}, f"prices {got}")
+
+        tab.price_entry.focus_set()
+        tab.price_var.set("12.")
+        answer = {"SA1": {"sku": "SA1", "suggested_pence": 549, "n_comps": 6, "decision": "apply"}}
+        tab._event("answers", (answer, {}, 1, 1))
+        root.update()
+        check(tab.price_var.get() == "12.", f"an answer wiped what was being typed: {tab.price_var.get()}")
+        check(tab._row("SA1")["price"] == 549, "the answer did not land")
+
+        # Settings: a box changes every batch, and asks once.
+        answers["Which sales count"] = True
+        tab.parts[0].batch = house_batch.set_settings(tab.parts[0].batch, any_language=True)
+        check(tab._show_settings() and not tab.any_lang.get(), "a mixed setting read as on")
+        tab.overseas.set(True)
+        tab._settings_changed()
+        check([(p.batch["settings"]["any_language"], p.batch["settings"]["overseas"]) for p in tab.parts]
+              == [(True, True), (False, True), (False, True)], "one box moved the other")
+        tab.price("unpriced")
+        wait(lambda: not tab._busy() and all(r.get("comps") for r in tab.rows), "priced again")
+        check(tab._row("SB2")["price"] == 749, "a typed price was lost")
+
+        # One press: a change file beside each job, and one file holding them all.
+        said.clear()
+        tab.write_changes()
+        for code in ("SA", "SB", "SC"):
+            check(os.path.exists(os.path.join(root_dir, code, f"changes-{code}.json")), f"no {code} file: {said}")
+        with open(os.path.join(root_dir, house_batch.TOGETHER_FILE), encoding="utf-8") as fh:
+            together = _json.load(fh)
+        check([f["jobId"] for f in together["files"]] == ["id-SA", "id-SB", "id-SC"], "not all in one file")
+        got = {(x["sku"], x["field"]): x["value"] for x in together["files"][0]["changes"]}
+        check(got == {("SA1", "condition"): "MP", ("SA1", "price"): "4.99", ("SA2", "price"): "9.99"}, got)
+        check(house_batch.TOGETHER_FILE in said[-1], f"the file to pick is not named: {said}")
+        check(set(states("pricing").values()) == {"done"}, f"not all finished: {states('pricing')}")
+        check({n for n, _, _ in cu_jobs.local_jobs(root_dir)} == {"SA", "SB", "SC"},
+              "the pushed file was read as a job")
+        pipeline.scan(root_dir)
+
+        # Fewer batches: the ones left are let go. Two jobs with one SKU are not mixed.
+        tab.load_many([b, c])
+        wait(lambda: [p.name for p in tab.parts] == ["SB", "SC"], "two left open")
+        tab.load_many([a, twin])
+        wait(lambda: len(tab.parts) == 1 and "has SKUs that SA has too" in tab.state_lbl.cget("text"),
+             "the clash refused")
+        check("batch" not in tab.tv["displaycolumns"], "Batch column shown for one batch")
+
+        # A run skips a job somebody else is grading, on a No.
+        os.remove(os.path.join(root_dir, "SA", "grades-SA.csv"))
+        import datetime as _dt
+        held.append({"job_key": "SB", "stage": "grading", "state": "working", "who": "Brother",
+                     "computer": "BRO-PC", "done_count": 0, "total_count": 2,
+                     "updated_at": _dt.datetime.now(_dt.timezone.utc).isoformat()})
+        win = eye_grade.EyeGrader(root, a, run[0][1], claims_api=api, jobs=run)
+        win.grade("NM")
+        win.grade("NM")
+        check(win.run.name == "SB", "SB not reached")
+        wait(lambda: win.run.name == "SC", "SB left to its grader")
+        win.grade("NM")
+        win.grade("NM")
+        check("Every batch is graded" in win.status.cget("text") or win.run.name == "SC",
+              win.status.cget("text"))
+        win._nav(-1)
+        win._nav(-1)
+        check(win.run.name == "SA", "← went into the refused job")
+        win.close()
+        # The picker: click to tick, opened by name order.
+        real_wait = price_batch_tab._JobsDialog.wait_window
+        price_batch_tab._JobsDialog.wait_window = lambda self: (
+            self.toggle("0"), self.toggle("1"), self.toggle("1"), self.toggle("2"), self._ok())
+        try:
+            jobs = [("S10", "p10", 0), ("S3", "p3", 0), ("S2", "p2", 0)]
+            got = price_batch_tab._JobsDialog(tab, jobs, []).result
+        finally:
+            price_batch_tab._JobsDialog.wait_window = real_wait
+        check(got == ["p2", "p10"], f"picked {got}")
+        check(claims.job_key("SA") == "SA", "")
+    finally:
+        gate.set()
+        house_api.price_cards, house_api.list_rules = real
+        messagebox.askyesno, messagebox.showinfo, messagebox.showerror = real_mb
+        root.destroy()
+
+
+def fetch_several_checks():
+    """Several jobs fetched in one go; one that fails is named and the rest are saved."""
+    import time as _time
+    import tkinter as tk
+    from cardcropper import cu_jobs, cu_window, ui
+    real = cu_jobs.fetch_job
+
+    def fake(job, token):
+        if job["name"] == "FB":
+            raise OSError("timed out")
+        return f"/x/job-{job['name']}.json"
+    cu_jobs.fetch_job = fake
+    got = []
+    root = tk.Tk()
+    try:
+        ui.apply_theme(root)
+        win = cu_window.JobsWindow(root, on_fetched=got.append)
+        for n in ("FA", "FB", "FC"):
+            win.jobs[win.tv.insert("", "end", values=(n, "", 1, ""))] = {"name": n, "id": n}
+        win.tv.selection_set(win.tv.get_children())
+        win.fetch()
+        end = _time.time() + 5
+        while _time.time() < end and len(got) < 2:
+            root.update()
+            _time.sleep(0.02)
+        check(got == ["/x/job-FA.json", "/x/job-FC.json"], f"fetched {got}")
+        check("Saved 2 of 3" in win.status.cget("text") and "FB: timed out" in win.status.cget("text"),
+              win.status.cget("text"))
+        check(str(win.fetch_btn.cget("state")) == "normal", "the button stayed off")
+    finally:
+        cu_jobs.fetch_job = real
         root.destroy()
 
 
@@ -1399,6 +1650,8 @@ def window_checks():
     eye_variant_checks(tempfile.mkdtemp(prefix="cc-eyevariant-"))
     claim_checks(tempfile.mkdtemp(prefix="cc-claims-"))
     one_push_checks(tempfile.mkdtemp(prefix="cc-onepush-"))
+    several_batches_checks(tempfile.mkdtemp(prefix="cc-several-"))
+    fetch_several_checks()
     grade_undo_checks(tempfile.mkdtemp(prefix="cc-gundo-"))
     from cardcropper import gui, guide, ui, updater
     import cardcropper.shell as shell_mod

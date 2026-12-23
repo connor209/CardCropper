@@ -14,6 +14,8 @@
  *    (listed cards apart — edits to them push to eBay), and only on a click
  *    POST /inventory/batch a few cards at a time, stopping at the first error;
  *    then wait for eBay sync on listed cards, re-read, and report mismatches.
+ *    Several change files (or CardCropper's push-together.json) are shown as
+ *    one diff and applied batch by batch; a problem in one ends the run.
  */
 (function () {
   "use strict";
@@ -110,8 +112,8 @@
       <button id="saveHistory">Save batch history</button>
       <button id="copyToken">Copy token for CardCropper</button>
     </div>
-    <h3>Apply a change file</h3>
-    <input type="file" id="file" accept=".json">
+    <h3>Apply a change file (or several)</h3>
+    <input type="file" id="file" accept=".json" multiple>
     <div id="diff"></div>
     <pre id="log" class="muted"></pre>
   </div>`;
@@ -169,27 +171,35 @@
 
   // ------------------------------------------------------------ apply
 
-  let pending = null;
+  // [{ id, name, plan, change }], one per batch, in the order they are applied.
+  let pending = [];
 
   $("file").onchange = async (ev) => {
     $("diff").innerHTML = "";
     $("log").textContent = "";
-    pending = null;
-    const f = ev.target.files[0];
-    if (!f) return;
+    pending = [];
+    const picked = [...ev.target.files];
+    ev.target.value = "";      // the same file, written again, can be picked again
+    if (!picked.length) return;
     try {
-      const change = JSON.parse(await f.text());
-      const id = change.jobId || $("job").value.trim();
-      if (!id) throw new Error("the change file has no jobId and none is entered above");
-      if ($("job").value.trim() && change.jobId && change.jobId !== $("job").value.trim()) {
-        throw new Error(`the file is for job ${change.jobId}, not the one entered above`);
+      const files = P.changeFiles(await Promise.all(picked.map(async (f) => JSON.parse(await f.text()))));
+      if (files.length === 1) {
+        const id = files[0].jobId || $("job").value.trim();
+        if (!id) throw new Error("the change file has no jobId and none is entered above");
+        if ($("job").value.trim() && files[0].jobId && files[0].jobId !== $("job").value.trim()) {
+          throw new Error(`the file is for job ${files[0].jobId}, not the one entered above`);
+        }
+        $("job").value = id;
       }
-      $("job").value = id;
-      log("reading the job fresh…");
-      const job = await api("GET", `/jobs/${id}/data`);
-      const plan = P.plan(change, job);
-      pending = { id, plan, change };
-      showDiff(plan, change);
+      const batches = [];
+      for (const change of files) {
+        const id = change.jobId || $("job").value.trim();
+        const name = change.jobName || id;
+        log(`reading ${files.length > 1 ? name : "the job"} fresh…`);
+        batches.push({ id, name, change, plan: P.plan(change, await api("GET", `/jobs/${id}/data`)) });
+      }
+      pending = batches;
+      showDiff(batches);
     } catch (e) { log(e.message, "warn"); }
   };
 
@@ -208,40 +218,75 @@
     return t;
   }
 
-  function showDiff(plan, change) {
+  function showDiff(batches) {
     const d = $("diff");
-    const head = document.createElement("div");
-    head.innerHTML = `<h3>${change.jobName || ""} — ${plan.items.length} card(s) to edit</h3>`;
-    d.appendChild(head);
-    const unlisted = plan.rows.filter((r) => !r.listed);
-    const listed = plan.rows.filter((r) => r.listed);
-    if (unlisted.length) d.appendChild(table(unlisted));
-    if (listed.length) {
-      const h = document.createElement("h3");
-      h.className = "warn";
-      h.textContent = `LISTED cards — these edits push to eBay (variant switches end/create listings)`;
-      d.appendChild(h);
-      d.appendChild(table(listed));
+    for (const { name, plan } of batches) {
+      const head = document.createElement("h3");
+      head.textContent = `${name} — ${plan.items.length} card(s) to edit`;
+      d.appendChild(head);
+      const unlisted = plan.rows.filter((r) => !r.listed);
+      const listed = plan.rows.filter((r) => r.listed);
+      if (unlisted.length) d.appendChild(table(unlisted));
+      if (listed.length) {
+        const h = document.createElement("h3");
+        h.className = "warn";
+        h.textContent = `LISTED cards — these edits push to eBay (variant switches end/create listings)`;
+        d.appendChild(h);
+        d.appendChild(table(listed));
+      }
+      if (plan.refused.length) {
+        const h = document.createElement("h3");
+        h.className = "warn";
+        h.textContent = `Refused — not sent (${plan.refused.length})`;
+        d.appendChild(h);
+        d.appendChild(table(plan.refused.map((r) => ({ sku: r.sku, field: r.field, old: "", value: r.reason }))));
+      }
     }
-    if (plan.refused.length) {
-      const h = document.createElement("h3");
-      h.className = "warn";
-      h.textContent = `Refused — not sent (${plan.refused.length})`;
-      d.appendChild(h);
-      d.appendChild(table(plan.refused.map((r) => ({ sku: r.sku, field: r.field, old: "", value: r.reason }))));
-    }
-    if (!plan.items.length) return log("nothing to apply", "warn");
+    const todo = batches.filter((b) => b.plan.items.length);
+    const n = todo.reduce((sum, b) => sum + b.plan.items.length, 0);
+    if (!n) return log("nothing to apply", "warn");
     const go = document.createElement("button");
     go.className = "go";
-    go.textContent = `Apply ${plan.items.length} card(s)`;
-    go.onclick = () => { go.disabled = true; apply(); };
+    go.textContent = `Apply ${n} card(s)` + (batches.length > 1 ? ` in ${todo.length} batch(es)` : "");
+    go.onclick = () => { go.disabled = true; $("file").disabled = true; applyAll(todo); };
     d.appendChild(go);
   }
 
-  async function apply() {
-    const { id, plan } = pending;
+  // One batch after another. Anything wrong with one — an error, or a card
+  // that does not read back as sent — and the batches after it are not begun.
+  async function applyAll(todo) {
+    let sent = 0;
+    for (let i = 0; i < todo.length; i++) {
+      const b = todo[i];
+      if (todo.length > 1) log(`${b.name} (${i + 1} of ${todo.length})`);
+      let r = { sent: 0, ok: false };
+      try {
+        // The batches before it took minutes: be sure this one is still as
+        // it was when its diff was shown.
+        if (i > 0) {
+          const now = P.plan(b.change, await api("GET", `/jobs/${b.id}/data`));
+          if (JSON.stringify([now.items, now.rows]) !== JSON.stringify([b.plan.items, b.plan.rows])) {
+            throw new Error(`${b.name} has changed in CardUploader since its diff was shown, so nothing was sent for it — pick the file again`);
+          }
+        }
+        r = await applyOne(b);
+      } catch (e) { log(`STOPPED: ${e.message}`, "warn"); }
+      sent += r.sent;
+      if (!r.ok) {
+        const after = todo.slice(i + 1).map((x) => x.name);
+        if (after.length) log(`not begun: ${after.join(", ")}`, "warn");
+        break;
+      }
+    }
+    $("file").disabled = false;
+    if (sent) offerReload();
+  }
+
+  /** Send one batch, wait for eBay, read it back: { sent, ok }. */
+  async function applyOne({ id, plan }) {
     const reqs = P.requests(id, plan.tcg, plan.items, PER_REQUEST);
     let sent = 0;
+    let ok = true;
     for (const body of reqs) {
       try {
         const res = await api("POST", "/inventory/batch", body);
@@ -253,6 +298,7 @@
       } catch (e) {
         log(`STOPPED at the first error: ${e.message}`, "warn");
         log(`${sent} card(s) were sent before it; nothing after it was.`, "warn");
+        ok = false;
         break;
       }
       await sleep(GAP_MS);
@@ -265,8 +311,9 @@
       const bad = P.verify(plan.items.slice(0, sent), job);
       if (!bad.length) log(`verified: all ${sent} card(s) read back as sent`, "ok");
       for (const b of bad) log(`MISMATCH ${b.sku} ${b.field}: sent "${b.sent}", now "${b.now}"`, "warn");
-      if (sent) offerReload();
-    } catch (e) { log(`could not re-read: ${e.message}`, "warn"); }
+      ok = ok && !bad.length;
+    } catch (e) { log(`could not re-read: ${e.message}`, "warn"); ok = false; }
+    return { sent, ok };
   }
 
   // The page loaded the batch before these edits and does not know about

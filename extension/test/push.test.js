@@ -71,4 +71,14 @@ assert.deepStrictEqual(P.verify(p.items, after), []);
 
 assert.deepStrictEqual(P.syncStatuses({ statuses: [{ cardId: "a", syncStatus: "Synced" }] }), { a: "Synced" });
 assert.deepStrictEqual(P.syncStatuses({ a: "Pending", b: "Synced" }), { a: "Pending", b: "Synced" });
+
+// Several change files: loose, or as CardCropper's one file; never one job twice.
+const cf = (id) => ({ kind: "cardcropper-changes", jobId: id, jobName: `N${id}`, changes: [] });
+const set = (...files) => ({ kind: "cardcropper-changes-set", files });
+assert.deepStrictEqual(P.changeFiles([set(cf("1"), cf("2")), cf("3")]).map((f) => f.jobId), ["1", "2", "3"]);
+assert.strictEqual(P.changeFiles([cf("")]).length, 1, "a lone file may leave its job to the panel");
+assert.throws(() => P.changeFiles([cf("1"), cf("")]), /no jobId/);
+assert.throws(() => P.changeFiles([set(cf("1")), cf("1")]), /twice/);
+assert.throws(() => P.changeFiles([cf("1"), { hello: 1 }]), /not a CardCropper change file/);
+assert.throws(() => P.changeFiles([set()]), /no change files/);
 console.log("extension push: ok");

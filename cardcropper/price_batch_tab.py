@@ -1,7 +1,11 @@
 """
-The "Price batches" page: a CardUploader job priced as one batch, by Comp
-Finder's house rules, worked through card by card — then pushed back through
-the change file and the extension.
+The "Price batches" page: a CardUploader job — or several opened together —
+priced by Comp Finder's house rules, worked through card by card, then pushed
+back through the change file and the extension.
+
+Several jobs open together are one list on screen and nothing more: each is a
+`_Part` with its own job, pricebatch-<job>.json, settings, claim and change
+file, and every edit goes to the part that holds the card (`_edit`).
 
 What Comp Finder decides (house_api): which sales are the card — the sale
 filter, the depth-3 search ladder, the language and lot rules, your rules for
@@ -42,6 +46,26 @@ VOTE_REASONS = (("wrongCard", "Wrong card or printing in the sales"), ("tooHigh"
 PIC = (118, 165)
 
 
+class _Part:
+    """One open job: its data, its price batch and file, and this page's claim on it."""
+
+    def __init__(self, path, job, batch, batch_path):
+        self.path, self.job, self.batch, self.batch_path = path, job, batch, batch_path
+        self.claim = None
+
+    @property
+    def name(self):
+        return self.batch.get("jobName") or self.job.get("jobName") or "Batch"
+
+    def counts(self):
+        t = hb.totals(self.batch["rows"])
+        return t["priced"], t["cards"]
+
+
+def _same_path(a, b):
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
 def _p(v):
     return hb.money(v) if v is not None else ""
 
@@ -50,9 +74,8 @@ class PriceBatchTab(ttk.Frame):
     def __init__(self, master, actions=None):
         """`actions`: jobs(), market(title) — set by the window."""
         super().__init__(master, padding=10)
-        #: This page's claim on the job it has open (claims.py), and the Comp
-        #: Finder calls it uses — {get, post} in tests, Comp Finder otherwise.
-        self.claim = None
+        #: The Comp Finder calls the claims use (claims.py) — {get, post} in
+        #: tests, Comp Finder otherwise.
         self.claims_api = {}
         self.grid(sticky="nsew")
         master.columnconfigure(0, weight=1)
@@ -64,10 +87,11 @@ class PriceBatchTab(ttk.Frame):
         self.worker = None
         self.stopping = False
         self.jobs = []
-        self.job = None
-        self.job_path = ""
-        self.batch = None
-        self.batch_path = ""
+        #: The jobs open on this page, each with its own files.
+        self.parts = []
+        #: Cards to price again once the run in progress ends: `again` had
+        #: their grade or printing changed during it, `rule_again` a new rule.
+        self.again, self.rule_again = set(), set()
         self.shown = []
         self.focus_sku = None
         self.rule_kinds = list(RULE_KINDS)
@@ -84,13 +108,14 @@ class PriceBatchTab(ttk.Frame):
         self.job_box.bind("<<ComboboxSelected>>", lambda _e: self._picked_job())
         ui.tip(self.job_box, "Every CardUploader job saved under the Batches folder, with how "
                              "far its pricing has got. Fetch more with CardUploader jobs….")
+        b = ttk.Button(bar, text="Open several…", command=self.open_several)
+        b.grid(row=0, column=2, padx=(6, 0))
+        ui.tip(b, "Open several batches together: one list to price and check, and one Grade "
+                  "by eye run from batch to batch. Each keeps its own files.")
         b = ttk.Button(bar, text="CardUploader jobs…",
                        command=lambda: self.actions.get("jobs", lambda: None)())
-        b.grid(row=0, column=2, padx=(6, 0))
-        ui.tip(b, "Fetch a job from CardUploader with a token from the extension.")
-        b = ttk.Button(bar, text="Open file…", style="Ghost.TButton", command=self.open_file)
         b.grid(row=0, column=3, padx=(6, 0))
-        ui.tip(b, "Open a saved job-<batch>.json from anywhere.")
+        ui.tip(b, "Fetch a job from CardUploader with a token from the extension.")
         b = ttk.Button(bar, text="Refresh", style="Ghost.TButton", command=self.refresh)
         b.grid(row=0, column=4, padx=(6, 0))
         ui.tip(b, "Look for saved jobs again, and re-read this job's file (new cards are "
@@ -115,8 +140,11 @@ class PriceBatchTab(ttk.Frame):
             ("Price every card again, skipping the cache", lambda: self.price("all", fresh=True)),
             None,
             ("Stop pricing", self.stop),
+            None,
+            ("Open a job file…", self.open_file),
         ], text="More ▾", tip_text="Price again — answers from the last 24 hours come from "
-                                   "Comp Finder's cache and cost nothing.")
+                                   "Comp Finder's cache and cost nothing. Or open "
+                                   "a saved job-<batch>.json from anywhere.")
         more.grid(row=0, column=7, padx=(6, 0))
         self.changes_btn = ttk.Button(bar, text="Write change file", command=self.write_changes)
         self.changes_btn.grid(row=0, column=8, padx=(6, 0))
@@ -197,13 +225,14 @@ class PriceBatchTab(ttk.Frame):
         left.columnconfigure(0, weight=1)
         left.rowconfigure(0, weight=1)
         wrap, self.tv = ui.tree(left, (
-            ("sku", "SKU", 56), ("title", "Card", 200, {"stretch": True}),
+            ("batch", "Batch", 50), ("sku", "SKU", 56), ("title", "Card", 200, {"stretch": True}),
             ("cond", "Cond.", 44), ("current", "CardUploader", 82, {"anchor": "e"}),
             ("comps", "Sold comps", 104, {"anchor": "e"}),
             ("price", "Your price", 74, {"anchor": "e"}), ("diff", "Δ", 56, {"anchor": "e"}),
             ("decision", "Decision", 96), ("status", "Status", 92)),
             height=18, selectmode="extended")
         wrap.grid(row=0, column=0, sticky="nsew")
+        self._show_batch_column()
         for tag, colour in (("thin", ui.C["warn"]), ("failed", ui.C["bad"]),
                             ("ready", ui.C["ok"]), ("checked", ui.C["ok"])):
             self.tv.tag_configure(tag, foreground=colour)
@@ -356,9 +385,9 @@ class PriceBatchTab(ttk.Frame):
         """The list of jobs, and this job's file read again — on a click only, so a
         background read can never land on top of an edit made since."""
         self.refresh_jobs()
-        if self.job_path and self.batch and not self._busy():
+        if self.parts and not self._busy():
             self._save()
-            self.load(self.job_path)
+            self.load_many([p.path for p in self.parts])
 
     def open_file(self):
         path = filedialog.askopenfilename(title="A saved CardUploader job",
@@ -391,36 +420,146 @@ class PriceBatchTab(ttk.Frame):
             capped = False
         return hb.listing_conditions(job, final, game, capped)
 
-    def load(self, path):
+    def open_several(self):
         if self._busy():
-            messagebox.showinfo("Price batches", "Stop pricing (More ▾) before opening "
-                                "another batch.", parent=self)
+            self._still_pricing()
             return
+        if not self.jobs:
+            messagebox.showinfo("Open several", "No saved jobs yet — CardUploader jobs… to "
+                                "fetch some.", parent=self)
+            return
+        paths = _JobsDialog(self, self.jobs, self.job_box.cget("values"),
+                            [p.path for p in self.parts]).result
+        if paths:
+            self.load_many(paths)
+
+    def _still_pricing(self):
+        messagebox.showinfo("Price batches", "Stop pricing (More ▾) before opening "
+                            "another batch.", parent=self)
+
+    def load(self, path):
+        self.load_many([path])
+
+    def load_many(self, paths):
+        """Open these jobs together, in this order, in place of what is open."""
+        if self._busy():
+            self._still_pricing()
+            return
+        todo = []
+        for p in paths:
+            if not any(_same_path(p, q) for q in todo):
+                todo.append(p)
+
+        def one(path):
+            job = variants.load_job(path)
+            grades = self._grades(path, job)
+            printings = variants.chosen_variants(path, job)
+            bpath = hb.path_for(path, job.get("jobName") or "")
+            note = ""
+            if os.path.exists(bpath):
+                batch = hb.load(bpath)
+                batch, added, gone = hb.merge_job(batch, job, grades, printings)
+                if added or gone:
+                    note = (f"{len(added)} new card(s) added" if added else "") + \
+                           (("; " if added else "") + f"{len(gone)} card(s) no longer in "
+                            f"the job: {', '.join(gone[:6])}" if gone else "")
+            else:
+                batch = hb.new_batch(job, path, grades, printings=printings)
+            batch["job_path"] = path
+            hb.save(batch, bpath)
+            return _Part(path, job, batch, bpath), note
 
         def run():
-            try:
-                job = variants.load_job(path)
-                grades = self._grades(path, job)
-                printings = variants.chosen_variants(path, job)
-                bpath = hb.path_for(path, job.get("jobName") or "")
-                note = ""
-                if os.path.exists(bpath):
-                    batch = hb.load(bpath)
-                    batch, added, gone = hb.merge_job(batch, job, grades, printings)
-                    if added or gone:
-                        note = (f"{len(added)} new card(s) added" if added else "") + \
-                               (("; " if added else "") + f"{len(gone)} card(s) no longer in "
-                                f"the job: {', '.join(gone[:6])}" if gone else "")
-                else:
-                    batch = hb.new_batch(job, path, grades, printings=printings)
-                batch["job_path"] = path
-                hb.save(batch, bpath)
-                by_job = claims.fetch([job.get("jobName") or ""], get=self.claims_api.get("get"))
-                self.events.put(("batch", (path, job, batch, bpath, note, by_job)))
-            except Exception as exc:                          # noqa: BLE001
-                self.events.put(("err", f"Could not open that job: {exc}"))
+            parts, notes = [], []
+            for path in todo:
+                try:
+                    part, note = one(path)
+                except Exception as exc:                      # noqa: BLE001
+                    notes.append(f"Could not open {os.path.basename(path)}: {exc}")
+                    continue
+                parts.append(part)
+                if note:
+                    notes.append(f"{part.name}: {note}" if len(todo) > 1 else note)
+            if not parts:
+                self.events.put(("err", "; ".join(notes)))
+                return
+            by_job = claims.fetch([p.job.get("jobName") or "" for p in parts],
+                                  get=self.claims_api.get("get"))
+            self.events.put(("opened", (parts, notes, by_job)))
         threading.Thread(target=run, daemon=True).start()
         threading.Thread(target=self._load_rules, daemon=True).start()
+
+    def _opened(self, parts, notes, by_job):
+        """The jobs asked for are read: ask about claims, then put them on screen."""
+        taken, seen = [], {}
+        for part in parts:
+            name = part.job.get("jobName") or ""
+            old = next((p for p in self.parts if p.claim is not None
+                        and p.claim.key == claims.job_key(name)), None)
+            msg = claims.warning(by_job.get(claims.job_key(name)), "pricing", name)
+            if msg and old is None and not messagebox.askyesno("Already being priced", msg,
+                                                               parent=self):
+                notes.append(f"Not opened: {name} is being priced elsewhere.")
+                continue
+            # A card is found by its SKU, so two open jobs cannot share one.
+            clash = [r["sku"] for r in part.batch["rows"] if r["sku"] in seen]
+            if clash:
+                notes.append(f"Not opened: {part.name} has SKUs that {seen[clash[0]]} has too "
+                             f"({', '.join(clash[:3])}) — open it on its own.")
+                continue
+            seen.update((r["sku"], part.name) for r in part.batch["rows"])
+            part.claim = old.claim if old is not None else claims.Claim(
+                name, "pricing", post=self.claims_api.get("post"))
+            taken.append(part)
+        if not taken:
+            self.state_lbl.configure(text="; ".join(notes), foreground=ui.C["warn"])
+            return
+        kept = {p.claim for p in taken}
+        for p in self.parts:
+            if p.claim not in kept:
+                self._release(p)
+        self.parts = taken
+        self.again.clear()
+        self.rule_again.clear()
+        self._show_batch_column()
+        if self._show_settings():
+            notes.append("These batches differ on which sales count: each keeps its own until "
+                         "you change a tick box, which sets them all.")
+        self.focus_sku = None
+        self.state_lbl.configure(text="; ".join(notes), foreground=ui.C["muted"])
+        self._name_box()
+        self._fill()
+        for p in self.parts:
+            self._touch(p, force=True)
+
+    def _name_box(self):
+        """The Batch box names what is open."""
+        if len(self.parts) > 1:
+            self.job_box.set(f"{self._open_names()}   ·   {len(self.parts)} batches together")
+            return
+        i = next((i for i, (_, p, _) in enumerate(self.jobs)
+                  if self.parts and _same_path(p, self.parts[0].path)), None)
+        if i is not None:
+            self.job_box.current(i)
+
+    def _open_names(self):
+        names = [p.name for p in self.parts]
+        return " + ".join(names) if len(names) <= 5 else \
+            " + ".join(names[:4]) + f" + {len(names) - 4} more"
+
+    def _show_batch_column(self):
+        cols = list(self.tv["columns"])
+        self.tv.configure(displaycolumns=cols if len(self.parts) > 1 else
+                          [c for c in cols if c != "batch"])
+
+    def _show_settings(self):
+        """The tick boxes: on when every open batch has it on. True if the batches differ."""
+        mixed = False
+        for var, key in ((self.any_lang, "any_language"), (self.overseas, "overseas")):
+            on = [bool(p.batch["settings"].get(key)) for p in self.parts]
+            var.set(bool(on) and all(on))
+            mixed = mixed or (any(on) and not all(on))
+        return mixed
 
     def _load_rules(self):
         try:
@@ -431,44 +570,67 @@ class PriceBatchTab(ttk.Frame):
 
     # ------------------------------------------------------------ saving
 
-    def _save(self):
-        if self.batch and self.batch_path:
-            try:
-                hb.save(self.batch, self.batch_path)
-            except OSError as exc:
-                self.state_lbl.configure(text=f"Could not save: {exc}", foreground=ui.C["bad"])
+    @property
+    def rows(self):
+        """Every open card, batch after batch."""
+        return [r for p in self.parts for r in p.batch["rows"]]
 
-    def _change(self, batch, keep_focus=True):
-        self.batch = batch
-        self._save()
-        self._fill(keep_focus=keep_focus)
-        self._touch()
+    def _part_of(self, sku):
+        return next((p for p in self.parts if any(r["sku"] == sku for r in p.batch["rows"])), None)
+
+    def _save(self, parts=None):
+        for p in self.parts if parts is None else parts:
+            try:
+                hb.save(p.batch, p.batch_path)
+            except OSError as exc:
+                self.state_lbl.configure(text=f"Could not save {p.name}: {exc}",
+                                         foreground=ui.C["bad"])
+
+    def _edit(self, fn, note=None, fill=True):
+        """
+        `fn(batch)` on every open batch, keeping (and saving, and logging
+        `note` in) only those it changed. house_batch's edits leave a card
+        that is not theirs alone, so each lands in the batch holding the card.
+        """
+        changed = []
+        for p in self.parts:
+            new = fn(p.batch)
+            if new is p.batch or (new.get("settings") == p.batch.get("settings")
+                                  and len(new["rows"]) == len(p.batch["rows"])
+                                  and all(a is b for a, b in zip(new["rows"], p.batch["rows"]))):
+                continue
+            p.batch = hb.log(new, note) if note else new
+            changed.append(p)
+        self._save(changed)
+        if fill:
+            self._fill()
+        for p in changed:
+            self._touch(p)
+        return changed
 
     # ------------------------------------------------------------ who else
 
-    def _progress_counts(self):
-        t = hb.totals((self.batch or {}).get("rows") or [])
-        return t["priced"], t["cards"]
-
-    def _touch(self, force=False):
-        """Tell this job's claim how far pricing has got."""
-        if self.claim is not None and self.batch:
-            self.claim.update("working", *self._progress_counts(), force=force)
+    def _touch(self, part, force=False):
+        """Tell the job's claim how far pricing has got."""
+        if part.claim is not None:
+            part.claim.update("working", *part.counts(), force=force)
 
     def on_exit(self):
-        """The app is closing: let the other computer know this job is free."""
-        if self.claim is not None and self.batch:
-            self.claim.release(*self._progress_counts(), wait=True)
+        """The app is closing: let the other computer know these jobs are free."""
+        for p in self.parts:
+            if p.claim is not None:
+                p.claim.release(*p.counts(), wait=True)
 
     # ------------------------------------------------------------ grading here
 
     def grade_by_eye(self):
-        if not self.job or not self.job_path:
+        if not self.parts:
             messagebox.showinfo("Grade by eye", "Pick a batch first.", parent=self)
             return
         from .eye_grade import EyeGrader
-        EyeGrader(self.winfo_toplevel(), self.job_path, self.job, start_sku=self.focus_sku,
-                  on_change=self._graded_elsewhere)
+        start = (self._part_of(self.focus_sku) if self.focus_sku else None) or self.parts[0]
+        EyeGrader(self.winfo_toplevel(), start.path, start.job, start_sku=self.focus_sku,
+                  on_change=self._graded_elsewhere, jobs=[(p.path, p.job) for p in self.parts])
 
     def _graded_elsewhere(self):
         """A grade or printing was keyed: gather a few, then pick them up at once."""
@@ -484,83 +646,126 @@ class PriceBatchTab(ttk.Frame):
         condition or printing changed lost its comps for the old one, and is
         priced again for the new one (from cache: the search is the same).
         """
+        if self._pickup_after is not None:
+            self.after_cancel(self._pickup_after)
         self._pickup_after = None
-        if not self.batch or not self.job or not self.job_path:
-            return
-        try:
-            grades = self._grades(self.job_path, self.job)
-            printings = variants.chosen_variants(self.job_path, self.job)
-        except Exception:                                   # noqa: BLE001 — a file mid-write
-            return
-        before = {r["sku"]: (r["condition"], r["variant"], r.get("graded")) for r in self.batch["rows"]}
-        merged, _, _ = hb.merge_job(self.batch, self.job, grades, printings)
-        moved = [r["sku"] for r in merged["rows"]
-                 if before.get(r["sku"]) != (r["condition"], r["variant"], r.get("graded"))]
+        moved, changed = [], []
+        for p in self.parts:
+            try:
+                grades = self._grades(p.path, p.job)
+                printings = variants.chosen_variants(p.path, p.job)
+            except Exception:                               # noqa: BLE001 — a file mid-write
+                continue
+            before = {r["sku"]: (r["condition"], r["variant"], r.get("graded"))
+                      for r in p.batch["rows"]}
+            merged, _, _ = hb.merge_job(p.batch, p.job, grades, printings)
+            here = [r["sku"] for r in merged["rows"]
+                    if before.get(r["sku"]) != (r["condition"], r["variant"], r.get("graded"))]
+            if here:
+                p.batch = hb.log(merged, f"picked up {len(here)} grade/printing change(s)")
+                moved += here
+                changed.append(p)
         if not moved:
             return
-        self._change(hb.log(merged, f"picked up {len(moved)} grade/printing change(s)"))
-        reprice = [s_ for s_ in moved if hb.needs_price(self._row(s_) or {})
-                   and (self._row(s_) or {}).get("comps") is None]
+        self._save(changed)
+        self._fill()
+        for p in changed:
+            self._touch(p)
+        reprice = self._unpriced(moved)
+        busy = self._busy()
         self.state_lbl.configure(text=f"{len(moved)} card(s) graded or re-printed — "
-                                      + ("pricing them again…" if reprice else "up to date."),
+                                      + (("priced again after this run." if busy else
+                                          "pricing them again…") if reprice else "up to date."),
                                  foreground=ui.C["muted"])
-        if reprice and not self._busy():
+        if reprice and busy:
+            self.again |= set(reprice)
+        elif reprice:
             self.price(skus=reprice)
 
-    def _release(self):
+    def _unpriced(self, skus):
+        """Which of these cards need a price and have no sold comps."""
+        skus = set(skus)
+        return [r["sku"] for r in self.rows
+                if r["sku"] in skus and hb.needs_price(r) and r.get("comps") is None]
+
+    def _release(self, part):
         """Leaving a job before its change file is written: it shows how far it got, warns nobody."""
-        if self.claim is not None and self.batch:
-            self.claim.flush()
-            self.claim.release(*self._progress_counts())
+        if part.claim is not None:
+            part.claim.flush()
+            part.claim.release(*part.counts())
 
     # ------------------------------------------------------------ pricing
 
     def price(self, which="unpriced", fresh=False, skus=None):
-        if not self.batch:
+        if not self.parts:
             return
         if self._busy():
             messagebox.showinfo("Price batches", "Already pricing — Stop first.", parent=self)
             return
-        rows = self.batch["rows"]
+        rows = self.rows
         if skus is not None:
             todo = [r for r in rows if r["sku"] in set(skus)]
         elif which == "selected":
             sel = set(self.tv.selection())
             # A copy is priced through its first copy; a card joining a live
             # listing is not priced at all.
-            leads = {(hb.lead_of(self.batch, s_) or {}).get("sku") for s_ in sel}
+            leads = {(hb.lead_of({"rows": rows}, s_) or {}).get("sku") for s_ in sel}
             todo = [r for r in rows if r["sku"] in leads]
         elif which == "all":
             todo = [r for r in rows if hb.needs_price(r)]
         else:
             todo = [r for r in rows if hb.needs_price(r)
                     and (r.get("comps") is None or (r["comps"] or {}).get("error"))]
-        todo = [r for r in todo if r.get("name")]
+        todo = [r["sku"] for r in todo if r.get("name")]
         if not todo:
             self.state_lbl.configure(text="Nothing to price.", foreground=ui.C["muted"])
             return
-        cards = [hb.card_for_row(r, self.batch["settings"]) for r in todo]
         self.stopping = False
-        self.progress.configure(maximum=len(cards), value=0)
-        self.state_lbl.configure(text=f"Pricing {len(cards)} card(s) through Comp Finder…",
+        self.progress.configure(maximum=len(todo), value=0)
+        self.state_lbl.configure(text=f"Pricing {len(todo)} card(s) through Comp Finder…",
                                  foreground=ui.C["text"])
         self.price_btn.configure(state="disabled")
 
         def run():
             done = 0
             try:
-                for i in range(0, len(cards), house_api.PER_CALL):
+                for i in range(0, len(todo), house_api.PER_CALL):
                     if self.stopping:
                         break
-                    chunk = cards[i:i + house_api.PER_CALL]
-                    out = house_api.price_cards(chunk, fresh=fresh)
-                    done += len(chunk)
-                    self.events.put(("answers", (out, done, len(cards))))
-                self.events.put(("priced", (done, len(cards), "")))
+                    # Each card as it is NOW: it may have been graded since
+                    # the run began.
+                    asked = self._cards_for(todo[i:i + house_api.PER_CALL])
+                    out = house_api.price_cards(list(asked.values()), fresh=fresh)
+                    done += len(asked)
+                    self.events.put(("answers", (out, asked, done, len(todo))))
+                self.events.put(("priced", (done, len(todo), "")))
             except Exception as exc:                          # noqa: BLE001
-                self.events.put(("priced", (done, len(cards), str(exc))))
+                self.events.put(("priced", (done, len(todo), str(exc))))
         self.worker = threading.Thread(target=run, daemon=True)
         self.worker.start()
+
+    def _cards_for(self, skus):
+        """{sku: the card as Comp Finder is asked it}, each by its own batch's settings."""
+        want = {}
+        for p in self.parts:
+            batch = p.batch
+            for r in batch["rows"]:
+                if r["sku"] in skus:
+                    want[r["sku"]] = hb.card_for_row(r, batch["settings"])
+        return {s: want[s] for s in skus if s in want}
+
+    def _price_again(self):
+        """After a run: the cards whose grade, printing or rule changed during it."""
+        todo = set(self._unpriced(self.again)) | self.rule_again
+        if not todo:
+            self.again.clear()
+            return
+        if self._busy():                                    # the run's thread is just ending
+            self.after(50, self._price_again)
+            return
+        self.again.clear()
+        self.rule_again.clear()
+        self.price(skus=todo)
 
     def stop(self):
         if self._busy():
@@ -568,40 +773,41 @@ class PriceBatchTab(ttk.Frame):
             self.state_lbl.configure(text="Stopping after the cards in flight…")
 
     def _settings_changed(self):
-        if not self.batch:
+        if not self.parts:
             return
+        want = {"any_language": bool(self.any_lang.get()), "overseas": bool(self.overseas.get())}
+        self._show_settings()                               # back as they were, until agreed
         if self._busy():
-            self.any_lang.set(self.batch["settings"].get("any_language", False))
-            self.overseas.set(self.batch["settings"].get("overseas", False))
             return
-        priced = any(r.get("comps") for r in self.batch["rows"])
+        # Only the box just clicked: the other may stand differently in each batch.
+        change = {k: v for k, v in want.items()
+                  if v != (self.any_lang if k == "any_language" else self.overseas).get()}
+        priced = any(r.get("comps") for r in self.rows)
         if priced and not messagebox.askyesno(
                 "Which sales count", "The sold comps already found were for the other choice, "
                 "so they are dropped and the batch needs pricing again (from cache where it "
-                "can). Prices you typed stay. Go ahead?", parent=self):
-            self.any_lang.set(self.batch["settings"].get("any_language", False))
-            self.overseas.set(self.batch["settings"].get("overseas", False))
+                "can). Prices you typed stay."
+                + (f" This is for all {len(self.parts)} open batches." if len(self.parts) > 1
+                   else "") + " Go ahead?", parent=self):
             return
-        b = hb.set_settings(self.batch, any_language=self.any_lang.get(),
-                            overseas=self.overseas.get())
-        self._change(hb.log(b, f"which sales count: every language {self.any_lang.get()}, "
-                               f"overseas {self.overseas.get()}"))
+        self._edit(lambda b: hb.set_settings(b, **change),
+                   f"which sales count: {', '.join(f'{k} {v}' for k, v in change.items())}")
+        self._show_settings()
 
     # ------------------------------------------------------------ the table
 
     def _row(self, sku):
-        for r in (self.batch or {}).get("rows", []):
-            if r["sku"] == sku:
-                return r
-        return None
+        return next((r for r in self.rows if r["sku"] == sku), None)
 
     def _fill(self, keep_focus=True):
-        if not self.batch:
+        if not self.parts:
             return
+        rows = self.rows
+        batch_of = {r["sku"]: p.name for p in self.parts for r in p.batch["rows"]}
         flt = dict((lab, k) for k, lab in hb.FILTERS).get(self.filter_var.get(), "all")
         srt = dict((lab, k) for k, lab in hb.SORTS).get(self.sort_var.get(), "attention")
         sel = set(self.tv.selection())
-        self.shown = hb.sort_rows(hb.filter_rows(self.batch["rows"], flt, self.find_var.get()), srt)
+        self.shown = hb.sort_rows(hb.filter_rows(rows, flt, self.find_var.get()), srt)
         self.tv.delete(*self.tv.get_children())
         for n, r in enumerate(self.shown):
             st = hb.status(r)
@@ -611,7 +817,7 @@ class PriceBatchTab(ttk.Frame):
             if c:
                 comps_txt = (_p(comp_p) or "—") + (f" ({comp_n})" if comp_n is not None else "") \
                     + (" ✎" if picked else "")
-            price, where = hb.shown_price(self.batch["rows"], r)
+            price, where = hb.shown_price(rows, r)
             d = None if price is None or r.get("current") is None or where == "joins" \
                 else price - r["current"]
             if where == "joins":
@@ -625,7 +831,7 @@ class PriceBatchTab(ttk.Frame):
                 decision = hb.DECISION_TEXT.get(c.get("decision"), "") if c else ""
             tags = [st] + (["odd"] if n % 2 else [])
             self.tv.insert("", "end", iid=r["sku"], tags=tags, values=(
-                r["sku"], hb.listing_title(r) + ("  ✎" if hb.listing_title(r) != r["title"] else ""),
+                batch_of[r["sku"]], r["sku"], hb.listing_title(r) + ("  ✎" if hb.listing_title(r) != r["title"] else ""),
                 (f"{r['cu_condition']}→{hb.condition_change(r)}" if hb.condition_change(r)
                  else r["condition"]), _p(r.get("current")), comps_txt,
                 price_txt, "" if not d else f"{d / 100:+.2f}", decision,
@@ -635,10 +841,10 @@ class PriceBatchTab(ttk.Frame):
             self.tv.selection_set(keep)
         if keep_focus and self.focus_sku and self.tv.exists(self.focus_sku):
             self.tv.focus(self.focus_sku)
-        self.summary.configure(text=f"{self.batch.get('jobName') or 'Batch'} — "
-                               + hb.summary_line(self.batch["rows"])
+        self.summary.configure(text=f"{self._open_names()} — "
+                               + hb.summary_line(rows)
                                + (f"   ·   showing {len(self.shown)}"
-                                  if len(self.shown) != len(self.batch["rows"]) else ""))
+                                  if len(self.shown) != len(rows) else ""))
         self._show_card()
 
     def _picked_row(self):
@@ -679,7 +885,7 @@ class PriceBatchTab(ttk.Frame):
                          f"{_p(r.get('join_price')) or 'its price'}: no price needed — the "
                          "listing keeps its own, and the change file leaves this card alone.")
         elif r.get("copy_of"):
-            lead = hb.lead_of(self.batch, r["sku"]) or {}
+            lead = hb.lead_of({"rows": self.rows}, r["sku"]) or {}
             lines.append(f"Another copy of {r['copy_of']} ({r.get('catalog_sku')}): one listing, "
                          f"one price — {_p(lead.get('price')) or 'not priced yet'}. Price "
                          f"{r['copy_of']}; a price typed here goes on {r['copy_of']}.")
@@ -711,7 +917,7 @@ class PriceBatchTab(ttk.Frame):
                      + (f" · price {'typed' if r.get('price_source') == 'typed' else 'from your picks'}"
                         if r.get("price_source") in ("typed", "picks") else ""))
         self.facts.configure(text="\n".join(lines))
-        shown, where = hb.shown_price(self.batch["rows"], r)
+        shown, where = hb.shown_price(self.rows, r)
         self.price_var.set("" if where == "joins" or shown is None else f"{shown / 100:.2f}")
         ev = c.get("evidence") or []
         on = {e["id"] for e in hb.chosen(r)}
@@ -735,6 +941,21 @@ class PriceBatchTab(ttk.Frame):
 
     # ------------------------------------------------------------ one card
 
+    def _half_typed(self, landing):
+        """(sku, text) being typed in the price box, unless that card's own answer is landing."""
+        sku = self.focus_sku
+        if not sku or sku in landing or self.winfo_toplevel().focus_lastfor() is not self.price_entry:
+            return None
+        r = self._row(sku)
+        text = self.price_var.get()
+        shown = _p(hb.shown_price(self.rows, r)[0]).lstrip("£") if r else ""
+        return (sku, text) if text != shown else None
+
+    def _keep_typed(self, sku, text):
+        if self.focus_sku == sku:
+            self.price_var.set(text)
+            self.price_entry.icursor("end")
+
     def set_price(self):
         r = self._row(self.focus_sku)
         if not r:
@@ -745,26 +966,26 @@ class PriceBatchTab(ttk.Frame):
             return
         text = self.price_var.get().strip()
         if not text:
-            self._change(hb.set_price(self.batch, r["sku"], None))
+            self._edit(lambda b: hb.set_price(b, r["sku"], None))
             return
         p = hb.parse_price(text)
         if p is None:
             messagebox.showinfo("Your price", f"{text!r} is not a price.", parent=self)
             return
-        self._change(hb.set_price(self.batch, r["sku"], p))
+        self._edit(lambda b: hb.set_price(b, r["sku"], p))
         self._next_to_check(r["sku"])
 
     def use_comps(self):
         if self.focus_sku:
             sku = self.focus_sku
-            self._change(hb.bulk(self.batch, [sku], "comps"))
+            self._edit(lambda b: hb.bulk(b, [sku], "comps"))
             self._next_to_check(sku)
 
     def toggle_checked(self):
         r = self._row(self.focus_sku)
         if r:
             checking = not r.get("checked_at")
-            self._change(hb.mark_checked(self.batch, [r["sku"]], checking))
+            self._edit(lambda b: hb.mark_checked(b, [r["sku"]], checking))
             if checking:
                 self._next_to_check(r["sku"])
 
@@ -777,7 +998,7 @@ class PriceBatchTab(ttk.Frame):
         next card shown below it that does (wrapping round to the top), with
         its price box ready to type in. A card that still needs you stays.
         """
-        if not self.auto_next.get() or not self.batch:
+        if not self.auto_next.get() or not self.parts:
             return
         r = self._row(sku)
         if r is None or hb.status(r) in self.TO_CHECK:
@@ -889,10 +1110,10 @@ class PriceBatchTab(ttk.Frame):
 
     def reset_picks(self):
         if self.focus_sku:
-            self._change(hb.set_picks(self.batch, self.focus_sku, None))
+            self._edit(lambda b: hb.set_picks(b, self.focus_sku, None))
 
     def _apply_picks(self, sku, picks, keep=None):
-        self._change(hb.set_picks(self.batch, sku, picks))
+        self._edit(lambda b: hb.set_picks(b, sku, picks))
         if keep and self.sales.exists(keep):
             self.sales.selection_set(keep)
             self.sales.focus(keep)
@@ -912,7 +1133,7 @@ class PriceBatchTab(ttk.Frame):
     def use_picks(self):
         if self.focus_sku:
             sku = self.focus_sku
-            self._change(hb.use_picks_price(self.batch, sku))
+            self._edit(lambda b: hb.use_picks_price(b, sku))
             self._next_to_check(sku)
 
     def _ebay(self):
@@ -955,7 +1176,7 @@ class PriceBatchTab(ttk.Frame):
             except Exception as exc:                          # noqa: BLE001
                 self.events.put(("said", (f"Vote not kept: {exc}", False)))
         threading.Thread(target=run, daemon=True).start()
-        self._change(hb._map(self.batch, {r["sku"]}, lambda x: dict(x, vote=verdict)))  # noqa: SLF001
+        self._edit(lambda b: hb._map(b, {r["sku"]}, lambda x: dict(x, vote=verdict)))  # noqa: SLF001
 
     def rule_dialog(self):
         r = self._row(self.focus_sku)
@@ -973,7 +1194,7 @@ class PriceBatchTab(ttk.Frame):
         rule = dlg.result
         row = hb.row_for_server(r)
         label = f"{r['name']} {r['number']} {r['set']}".strip()
-        same = [x["sku"] for x in self.batch["rows"]
+        same = [x["sku"] for x in self.rows
                 if (x.get("comps") or {}).get("rule_key") == key]
 
         def run():
@@ -987,7 +1208,7 @@ class PriceBatchTab(ttk.Frame):
     # ------------------------------------------------------------ bulk
 
     def bulk(self, op):
-        if not self.batch:
+        if not self.parts:
             return
         skus = hb.ticked_on_screen(set(self.tv.selection()), self.shown)
         if not skus:
@@ -1008,46 +1229,79 @@ class PriceBatchTab(ttk.Frame):
                 value = float(str(text).replace("%", "").strip())
             except (TypeError, ValueError):
                 return
-        self._change(hb.log(hb.bulk(self.batch, skus, op, value),
-                            f"{dict(hb.BULK).get(op, op)} on {len(skus)} card(s)"))
+        self._edit(lambda b: hb.bulk(b, skus, op, value),
+                   f"{dict(hb.BULK).get(op, op)} on {len(skus)} selected card(s)")
 
     # ------------------------------------------------------------ change file
 
     def write_changes(self):
-        if not self.batch or not self.job_path:
+        if not self.parts:
             messagebox.showinfo("Write change file", "Pick a batch first.", parent=self)
             return
+        if self._pickup_after is not None:
+            self.pick_up_changes()          # a grade keyed a moment ago: its old price must not go
+        if self._busy() and not messagebox.askyesno(
+                "Still pricing", "Cards are still being priced. Those without a price yet will "
+                "be held out of the change file.\n\nWrite it anyway?", parent=self):
+            return
+        self._save()
+        written, said, failed = [], [], []
+        for p in self.parts:
+            path, text, exc = self._write_one(p)
+            if exc is not None:
+                failed.append(f"{p.name}: {exc}\n{text}".strip())
+                continue
+            written.append(path)
+            said.append(text if len(self.parts) == 1 else f"{p.name}\n" + "\n".join(
+                "  " + ln.split(" -> ")[0] for ln in text.splitlines() if not ln.startswith("  ")))
+            p.batch = hb.log(p.batch, "change file written")
+            self._save([p])
+            if p.claim is not None:
+                p.claim.finish(*p.counts())
+        pick, page = written[0] if written else "", "open this job on CardUploader"
+        if len(written) > 1:
+            folder = cu_jobs.batches_root()
+            if not folder or not os.path.isdir(folder):
+                folder = os.path.dirname(written[0])
+            try:
+                pick = hb.write_together(written, folder)
+                page = "open any CardUploader batch"
+            except (OSError, ValueError) as exc:
+                failed.append(f"The one file for all of them ({hb.TOGETHER_FILE}): {exc}\n"
+                              "Each batch's own change file is beside its job.")
+        if failed:
+            messagebox.showerror("Write change file", "Could not write:\n\n"
+                                 + "\n\n".join(failed), parent=self)
+        if not written:
+            return
+        if messagebox.askyesno(
+                "Change file written",
+                "\n".join(said).strip() + f"\n\nNext, in Chrome: {page} → "
+                "CardCropper extension → Apply a change file → pick\n" + pick
+                + "\n→ check the diff → Apply.\n\nOpen the folder now?", parent=self):
+            from .gui import _reveal
+            _reveal(os.path.dirname(pick))
+
+    def _write_one(self, part):
+        """One job's change file: (path, what it said, the error or None)."""
         import contextlib
         import io
         from . import cli_ops
-        self._save()
-        folder = os.path.dirname(os.path.abspath(self.job_path))
-        name = self.batch.get("jobName") or ""
-        argv = [self.job_path, "--price-batch", self.batch_path]
+        folder = os.path.dirname(os.path.abspath(part.path))
+        name = part.batch.get("jobName") or ""
+        argv = [part.path, "--price-batch", part.batch_path]
         for flag, fname in (("--grades", f"grades-{name}.csv"),
                             ("--variants", f"variant-queue-{name}.csv")):
             if os.path.exists(os.path.join(folder, fname)):
                 argv += [flag, os.path.join(folder, fname)]
         out = io.StringIO()
+        path = os.path.join(folder, f"changes-{name or part.batch.get('jobId') or 'job'}.json")
         try:
             with contextlib.redirect_stdout(out):
                 cli_ops.changes_cmd(argv)
         except (Exception, SystemExit) as exc:              # noqa: BLE001
-            messagebox.showerror("Write change file", f"Could not write it: {exc}\n\n"
-                                 + out.getvalue(), parent=self)
-            return
-        path = os.path.join(folder, f"changes-{name or 'job'}.json")
-        self.batch = hb.log(self.batch, "change file written")
-        self._save()
-        if self.claim is not None:
-            self.claim.finish(*self._progress_counts())
-        if messagebox.askyesno(
-                "Change file written",
-                out.getvalue().strip() + "\n\nNext, in Chrome: open this job on CardUploader → "
-                "CardCropper extension → Apply a change file → pick\n" + path
-                + "\n→ check the diff → Apply.\n\nOpen the folder now?", parent=self):
-            from .gui import _reveal
-            _reveal(folder)
+            return path, out.getvalue(), exc
+        return path, out.getvalue(), None
 
     # ------------------------------------------------------------ events
 
@@ -1071,57 +1325,41 @@ class PriceBatchTab(ttk.Frame):
                               + (f"   ·   {who}" if who else "")
                               + f"   ·   {os.path.basename(os.path.dirname(p))}")
             self.job_box.configure(values=labels)
-            here = [i for i, (_, p, _) in enumerate(jobs) if self.job_path and
-                    os.path.normcase(p) == os.path.normcase(os.path.abspath(self.job_path))]
-            if here:
-                self.job_box.current(here[0])
-            elif jobs and not self.job_path:
+            self._name_box()
+            if jobs and not self.parts:
                 self.summary.configure(text="Pick a batch to price.")
             elif not jobs:
                 self.summary.configure(text="No saved jobs under the Batches folder yet — "
                                             "CardUploader jobs… to fetch one.")
-        elif kind == "batch":
-            path, job, batch, bpath, note, by_job = payload
-            name = job.get("jobName") or ""
-            same_job = self.claim is not None and self.claim.key == claims.job_key(name)
-            msg = claims.warning(by_job.get(claims.job_key(name)), "pricing", name)
-            if msg and not same_job and not messagebox.askyesno("Already being priced", msg,
-                                                                parent=self):
-                self.state_lbl.configure(text=f"Not opened: {name} is being priced elsewhere.",
-                                         foreground=ui.C["warn"])
-                return
-            if self.claim is not None and not same_job:
-                self._release()
-            if not same_job:
-                self.claim = claims.Claim(name, "pricing", post=self.claims_api.get("post"))
-            self.job_path, self.job, self.batch, self.batch_path = path, job, batch, bpath
-            self.any_lang.set(batch["settings"].get("any_language", False))
-            self.overseas.set(batch["settings"].get("overseas", False))
-            self.focus_sku = None
-            self.state_lbl.configure(text=note, foreground=ui.C["muted"])
-            self._fill()
-            self._touch(force=True)
+        elif kind == "opened":
+            self._opened(*payload)
         elif kind == "rules":
             kinds, rules = payload
             if kinds:
                 self.rule_kinds = [(k["key"], k.get("label") or k["key"]) for k in kinds]
             self.rules = rules
         elif kind == "answers":
-            out, done, total = payload
-            if self.batch:
-                self.batch = hb.apply_results(self.batch, out)
-                self._save()
-                self._fill()
-                self._touch()
+            out, asked, done, total = payload
+            # An answer to a card graded or re-printed since it was asked is
+            # another condition's price: left off, and asked again after.
+            for p in self.parts:
+                self.again |= {r["sku"] for r in p.batch["rows"] if r["sku"] in asked
+                               and not hb.still_asked(r, p.batch["settings"], asked[r["sku"]])}
+            typing = self._half_typed(out)
+            self._edit(lambda b: hb.apply_results(b, out, asked))
+            if typing is not None:
+                self.after_idle(lambda: self._keep_typed(*typing))
             self.progress.configure(value=done)
-            self.state_lbl.configure(text=f"Priced {done} of {total}…")
+            self.state_lbl.configure(text=f"Priced {done} of {total}…",
+                                     foreground=ui.C["text"])
         elif kind == "priced":
             done, total, err = payload
             self.price_btn.configure(state="normal")
-            if self.batch:
-                self.batch = hb.log(self.batch, f"priced {done} of {total} card(s)"
-                                    + (f" — stopped: {err}" if err else ""))
-                self._save()
+            for p in self.parts:
+                p.batch = hb.log(p.batch, f"priced {done} of {total} card(s)"
+                                 + (f" across {len(self.parts)} batches" if len(self.parts) > 1
+                                    else "") + (f" — stopped: {err}" if err else ""))
+            self._save()
             if err:
                 msg = err
                 if isinstance(err, str) and "sign" in err.lower():
@@ -1132,13 +1370,18 @@ class PriceBatchTab(ttk.Frame):
                 self.state_lbl.configure(text=f"Priced {done} of {total}."
                                          + (" Stopped." if self.stopping else ""),
                                          foreground=ui.C["ok"])
+            typing = self._half_typed(())
             self._fill()
+            if typing is not None:
+                self.after_idle(lambda: self._keep_typed(*typing))
             self.refresh_jobs()
+            if not err and not self.stopping:
+                self._price_again()
         elif kind == "picked":
             sku, picks, ans, keep = payload
             r = self._row(sku)
             if r and r.get("picks") == picks:
-                self._change(hb.set_picks(self.batch, sku, picks, ans))
+                self._edit(lambda b: hb.set_picks(b, sku, picks, ans))
                 if keep and self.sales.exists(keep):
                     self.sales.selection_set(keep)
                     self.sales.focus(keep)
@@ -1150,10 +1393,14 @@ class PriceBatchTab(ttk.Frame):
                                                "Rule kept in Comp Finder")
                                          + f" — pricing {len(same)} card(s) again…",
                                          foreground=ui.C["ok"])
-                self.batch = hb.log(self.batch, f"rule for {key}: "
-                                    + (res.get("described") or "removed"))
+                for p in self.parts:
+                    if any(r["sku"] in same for r in p.batch["rows"]):
+                        p.batch = hb.log(p.batch, f"rule for {key}: "
+                                         + (res.get("described") or "removed"))
                 self._save()
-                if same:
+                if same and self._busy():
+                    self.rule_again |= set(same)
+                elif same:
                     self.price(skus=same)
             else:
                 self.state_lbl.configure(
@@ -1166,6 +1413,65 @@ class PriceBatchTab(ttk.Frame):
             self.state_lbl.configure(text=text, foreground=ui.C["ok"] if ok else ui.C["bad"])
         elif kind == "err":
             self.state_lbl.configure(text=str(payload), foreground=ui.C["bad"])
+
+
+class _JobsDialog(tk.Toplevel):
+    """Tick the jobs to open together. `.result` is their paths, by name order, or None."""
+
+    def __init__(self, parent, jobs, labels, open_paths=()):
+        super().__init__(parent)
+        self.title("Open several batches")
+        self.geometry("620x460")
+        self.transient(parent)
+        self.configure(background=ui.C["bg"])
+        self.result = None
+        self.jobs = jobs
+        f = ttk.Frame(self, padding=12)
+        f.pack(fill="both", expand=True)
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(1, weight=1)
+        ttk.Label(f, style="Muted.TLabel", wraplength=580, justify="left", text=(
+            "Click each batch to open, and click again to leave it out. They are priced, "
+            "checked and graded as one list; each keeps its own files.")).grid(
+            row=0, column=0, sticky="w", pady=(0, 8))
+        wrap, self.tv = ui.tree(f, (("on", "✓", 30, {"anchor": "center"}),
+                                    ("name", "Batch", 540, {"stretch": True})),
+                                height=12, selectmode="none")
+        wrap.grid(row=1, column=0, sticky="nsew")
+        self.on = set()
+        for i, (_, path, _) in enumerate(jobs):
+            self.tv.insert("", "end", iid=str(i), values=("", labels[i] if i < len(labels) else jobs[i][0]))
+            if any(_same_path(path, p) for p in open_paths):
+                self.toggle(str(i))
+        ui.restripe(self.tv)
+        self.tv.bind("<Button-1>", lambda e: self.toggle(self.tv.identify_row(e.y)))
+        row = ttk.Frame(f)
+        row.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        self.ok = ttk.Button(row, text="Open together", style="Accent.TButton", command=self._ok)
+        self.ok.pack(side="right")
+        ttk.Button(row, text="Cancel", command=self.destroy).pack(side="right", padx=6)
+        self.count = ttk.Label(row, style="Muted.TLabel")
+        self.count.pack(side="left")
+        self._say()
+        self.grab_set()
+        self.wait_window()
+
+    def toggle(self, iid):
+        if not iid:
+            return
+        self.on ^= {iid}
+        self.tv.set(iid, "on", "✓" if iid in self.on else "")
+        self._say()
+
+    def _say(self):
+        if hasattr(self, "count"):
+            self.count.configure(text=f"{len(self.on)} chosen")
+            self.ok.configure(state="normal" if self.on else "disabled")
+
+    def _ok(self):
+        chosen = [self.jobs[int(i)] for i in self.on]
+        self.result = [p for _, p, _ in sorted(chosen, key=lambda j: hb._sku_key(j[0]))]   # noqa: SLF001
+        self.destroy()
 
 
 class _Choice(tk.Toplevel):

@@ -154,7 +154,7 @@ def scan(root):
                     break
             else:
                 if n.endswith(".json") and not n.startswith(("manifest-", "priced-",
-                                                             "pricebatch-", "changes-")):
+                                                             "pricebatch-", "changes-", "push-")):
                     try:
                         name = _job_name(p)
                     except OSError:
