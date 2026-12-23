@@ -86,6 +86,7 @@ def write_and_offer(parent, jobs):
     from . import cu_jobs
     title = "Write change file"
     done, files, said, failed = [], [], [], []
+    something = len(jobs) == 1
     for name, job_path in jobs:
         try:
             path, text = write(job_path)
@@ -105,10 +106,15 @@ def write_and_offer(parent, jobs):
             said.append(text)
             continue
         with open(path, encoding="utf-8") as fh:
-            if json.load(fh).get("changes"):
-                files.append(path)
+            data = json.load(fh)
+        # One with nothing to change goes too: the extension learns from it
+        # which cards to keep off eBay.
+        files.append(path)
+        something = something or bool(data.get("changes") or data.get("leftOut"))
         said.append(f"{name}\n" + "\n".join("  " + ln.split(" -> ")[0] for ln in text.splitlines()
                                              if not ln.startswith("  ")))
+    if not something:
+        files = []
     pick, page = files[0] if files else "", "open this job on CardUploader"
     if len(files) > 1:
         folder = cu_jobs.batches_root()

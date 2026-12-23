@@ -249,7 +249,12 @@ def validate_changes(changes, game):
     return problems
 
 
-def write_change_file(path, job_id, job_name, game, changes, tcg=""):
+def write_change_file(path, job_id, job_name, game, changes, tcg="", left_out=None, in_hand=None):
+    """
+    `left_out` [(sku, why)] is every card held back, HOLD ones as "HOLD", and
+    `in_hand` the SKUs still to look at: the extension reads both before it
+    puts a batch on eBay. Without `left_out` it knows nothing of the batch.
+    """
     problems = validate_changes(changes, game)
     if problems:
         raise ValueError("change file refused:\n  " + "\n  ".join(problems))
@@ -257,6 +262,9 @@ def write_change_file(path, job_id, job_name, game, changes, tcg=""):
             "jobName": job_name, "game": game, "tcg": tcg,
             "created": _dt.datetime.now().isoformat(timespec="seconds"),
             "changes": changes}
+    if left_out is not None:
+        data["leftOut"] = [{"sku": s, "why": why, "hold": why == "HOLD"} for s, why in left_out]
+        data["inHand"] = list(in_hand or [])
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2, ensure_ascii=False)
         fh.write("\n")

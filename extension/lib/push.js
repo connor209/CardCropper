@@ -314,6 +314,112 @@
     return { jobs, complete: true };
   }
 
+  // ------------------------------------------------------------ Automatic Inventory (eBay)
+
+  const AUTO_SOURCE = "ebay_automatic";     // fixed price, not a variation listing
+
+  // Why CardUploader would not add a card, in its own words (its site, 23 Dec 2026).
+  const SKIPPED = {
+    already_enrolled: "already in Automatic Inventory", variation_managed: "managed by a variation listing",
+    sold: "sold", no_catalog_sku: "not matched to CardUploader's catalogue", pricing_job: "a pricing-only card",
+    ebay_item_linked: "already linked to an eBay listing",
+    active_feed: "in an eBay upload still being processed", zero_quantity_group: "quantity is 0", no_title: "it has no title",
+    playset: "a playset"
+  };
+
+  /** What a change file says of its batch, to keep until the batch is listed. Null if it says nothing of cards held back. */
+  function record(change) {
+    if (!Array.isArray(change.leftOut) || !change.jobId) return null;
+    const want = {};
+    for (const c of change.changes || []) (want[c.sku] = want[c.sku] || {})[c.field] = c.value;
+    return { at: change.created || "", leftOut: change.leftOut, inHand: change.inHand || [], want };
+  }
+
+  /** How the user adds cards to eBay: their settings, and what they chose last time. */
+  function placementSettings(res) {
+    const known = ["automaticGoLiveOnAdd", "addToInventoryLastPlatforms", "automaticEbayInventory"];
+    const s = [res, res && res.settings, res && res.data, res && res.data && res.data.settings]
+      .find((x) => x && typeof x === "object" && known.some((k) => k in x));
+    if (!s) throw new Error("could not read your Automatic Inventory settings, so whether cards go live at once is not known");
+    if (s.automaticEbayInventory === false) throw new Error("Automatic eBay Inventory is off in CardUploader (Configuration > eBay)");
+    const last = (s.addToInventoryLastPlatforms || {}).ebay || {};
+    const mine = last.state === "automatic" && last.source === AUTO_SOURCE;
+    const at = Number(last.combineThreshold);
+    return { goLive: s.automaticGoLiveOnAdd !== false, remembered: mine,
+             combine: !(mine && last.independentListings === true), threshold: mine && at > 0 ? at : null };
+  }
+
+  function placementTargets(combine, threshold) {
+    const ebay = { state: "automatic", source: AUTO_SOURCE };
+    if (!combine) ebay.independentListings = true;
+    else if (threshold > 0) ebay.combineThreshold = threshold;
+    return { ebay };
+  }
+
+  /**
+   * A batch's cards, before any go to eBay: { cards, notes, known }. Each card
+   * is { sku, id, title, price, state, why } where `state` is "in", "ask"
+   * (CardCropper held it back: only on the user's word) or "out" (never sent).
+   * `rec` is record()'s answer, or null if this browser has none.
+   */
+  function placement(job, rec) {
+    const held = new Map(((rec && rec.leftOut) || []).map((x) => [x.sku, x]));
+    const list = cards(job).map((c) => {
+      const h = held.get(c.sku);
+      const card = { sku: c.sku, id: c.inventoryId ? String(c.inventoryId) : "", title: c.title || "", price: Number(c.price) || 0,
+                     condition: conditionCode(c.condition) || c.condition || "", variant: c.variant || "", state: "in", why: "" };
+      const out = (why, state = "out") => Object.assign(card, { state, why });
+      if (c.status === "sold") return out("sold");
+      if (h && h.hold) return out("on HOLD");
+      if (c.status === "listed") return out("already listed");
+      if (!card.id) return out("not saved in CardUploader yet");
+      if (!(card.price > 0)) return out("no price");
+      if (h) return out(h.why, "ask");
+      return card;
+    });
+    const notes = [];
+    if (!rec) notes.push("This browser has no CardCropper change file for this batch, so it cannot tell which cards are on HOLD or not priced.");
+    else {
+      const bySku = new Map(cards(job).map((c) => [c.sku, c]));
+      const off = Object.entries(rec.want).filter(([sku, w]) => {
+        const c = bySku.get(sku);
+        return c && (("price" in w && !samePrice(w.price, c.price)) || (w.condition && conditionCode(w.condition) !== conditionCode(c.condition))
+          || (w.variant && String(w.variant).toLowerCase() !== String(c.variant).toLowerCase()));
+      }).map(([sku]) => sku);
+      if (off.length) notes.push(`Not as your last change file has them: ${some(off)}. Apply the change file first.`);
+    }
+    const hand = list.filter((c) => c.state !== "out" && rec && rec.inHand.includes(c.sku)).map((c) => c.sku);
+    return { cards: list, notes, inHand: hand };
+  }
+
+  function some(skus, n = 8) { return skus.slice(0, n).join(", ") + (skus.length > n ? ` and ${skus.length - n} more` : ""); }
+
+  /** CardUploader's preview put on the cards: only those it would add to eBay stay to be sent. */
+  function withPreview(list, res) {
+    if (!res || !Array.isArray(res.preview)) throw new Error("CardUploader's preview is not in the form expected: its site may have changed");
+    const says = new Map();
+    for (const p of res.preview) if (p.platform === "ebay") for (const c of p.cards || []) says.set(String(c.id), c);
+    return list.map((c) => {
+      if (c.state === "out") return c;
+      const p = says.get(c.id);
+      if (p && p.action === "enroll") return { ...c, combined: p.shape === "combined" };
+      return { ...c, state: "out", why: !p ? "CardUploader's preview does not mention it"
+        : p.action === "skip" ? SKIPPED[p.reason] || String(p.reason || "skipped by CardUploader") : `CardUploader would "${p.action}" it` };
+    });
+  }
+
+  /** The answer to adding `n` cards: { added, notLive, refused, login }. Throws if it does not say. */
+  function placementResult(res, n) {
+    const r = res && Array.isArray(res.results) && res.results.find((x) => x.platform === "ebay");
+    if (!r || (!r.groups && !(r.rejected || []).length)) throw new Error("CardUploader did not say what it did with them");
+    const g = r.groups || {};
+    const num = (k) => Number(g[k]) || 0;
+    const why = {};
+    for (const x of r.rejected || []) { const t = SKIPPED[x.reason] || String(x.reason); why[t] = (why[t] || 0) + 1; }
+    return { added: Math.min(n, ["updated", "listed", "waiting", "noFreeCopy", "notLive", "alreadyAdded"].reduce((s, k) => s + num(k), 0)),
+             notLive: num("notLive"), noFreeCopy: num("noFreeCopy"), refused: why, login: !!r.loginRefused };
+  }
+
   /** Request bodies for POST /inventory/batch, `per` cards each. */
   function requests(jobId, tcg, items, per = 3) {
     const out = [];
@@ -367,7 +473,8 @@
   }
 
   const api = { CONDITION_NAMES, YGO_MIN_PRICE, cards, gameOfTcg, conditionCode, swapCondition,
-                swapVariant, tcgplayerSku, changeFiles, plan, overview, receipt, jobsIn, allJobs, requests, verify, syncStatuses };
+                swapVariant, tcgplayerSku, changeFiles, plan, overview, receipt, jobsIn, allJobs, requests, verify, syncStatuses,
+                record, placement, placementSettings, placementTargets, withPreview, placementResult, some };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CCPush = api;
 })(typeof self !== "undefined" ? self : this);

@@ -1534,7 +1534,9 @@ the listing rules), the prices and the variant switches into
 shows the diff, applies only on a click, a few cards a second, stops at the
 first error, waits for eBay sync on listed cards and re-reads to verify.
 Several change files, or `push-together.json`, are shown as one diff and
-applied batch by batch; a problem in one and the rest are not begun. See
+applied batch by batch; a problem in one and the rest are not begun. Then
+**Add to automatic inventory…** lists the batches on eBay, after a review and
+leaving out every card on HOLD. See
 [extension/README.md](extension/README.md).
 
 ## From the command line
