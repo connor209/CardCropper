@@ -72,9 +72,34 @@ def job_data(job_id, token=None):
     return _get(f"/jobs/{job_id}/data", token)
 
 
-def history(token=None):
-    """`GET /jobs/history`."""
-    return _get("/jobs/history", token)
+def history(token=None, get=None):
+    """
+    Every batch, as {"jobs": [...], "complete": True}, newest first.
+
+    From `GET /jobs/history/view`, the Previous Batches page's own list, a
+    page at a time. (`GET /jobs/history` answers with only the latest batch
+    since Dec 2026.) Counted against CardUploader's total: a list with some
+    missing would hand out batch codes that are already used, so it raises.
+    """
+    get = get or (lambda path: _get(path, token))
+    jobs, seen, total = [], set(), None
+    for page in range(1, 1000):
+        res = get("/jobs/history/view?tab=batches&listed=all&sort=date&order=desc"
+                  f"&page={page}")
+        rows = res.get("jobs") if isinstance(res, dict) else None
+        if not isinstance(rows, list):
+            raise RuntimeError("CardUploader's batch list is not in the form expected: its site "
+                               "may have changed")
+        total = (res.get("totals") or {}).get("batches", total)
+        new = [j for j in rows if (j.get("jobId") or j.get("id")) not in seen]
+        seen.update(j.get("jobId") or j.get("id") for j in new)
+        jobs += new
+        if not new or (total is not None and len(jobs) >= total):
+            break
+    if total is None or len(jobs) < total:
+        raise RuntimeError(f"CardUploader gave {len(jobs)} of {total if total is not None else '?'} "
+                           "batches. Try again in a moment")
+    return {"jobs": jobs, "complete": True}
 
 
 def tcg_of(job):

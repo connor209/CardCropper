@@ -48,7 +48,8 @@ class JobsWindow(tk.Toplevel):
         self.list_btn = ttk.Button(f, text="List my jobs", style="Accent.TButton",
                                    command=self.list_jobs)
         self.list_btn.grid(row=2, column=2)
-        ui.tip(self.list_btn, "Read your recent CardUploader jobs (GET /jobs/history).")
+        ui.tip(self.list_btn, "Read every CardUploader batch you have. Kept for the Batches page, and "
+                              "for picking batch codes.")
         b = ttk.Button(f, text="Collect from Downloads", command=self.collect)
         b.grid(row=2, column=3, padx=(6, 0))
         ui.tip(b, "File what the extension saved to Downloads (one batch, several "

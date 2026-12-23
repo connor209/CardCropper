@@ -442,10 +442,25 @@ def remote(history, here):
             continue
         seen.add(k)
         b = Batch("remote", j["name"], "", cards=j["cards"] if isinstance(j["cards"], int) else 0,
-                  next_step="Fetch its job data", next_page="jobs")
+                  next_step="Done" if j["listed"] else "Fetch its job data",
+                  next_page="" if j["listed"] else "jobs")
+        if j["listed"]:
+            b.stages["listed"] = (True, "marked")
         b.job_id, b.created = j["id"], _when(j["created"])
         out.append(b)
     return out
+
+
+def mark_listed(found, history):
+    """Batches marked listed on CardUploader, whatever its cards say: ones sold by CSV never do."""
+    from . import claims, cu_jobs
+    marked = {j["id"] for j in cu_jobs.jobs_in(history) if j["listed"]}
+    names = {claims.job_key(j["name"]).lower() for j in cu_jobs.jobs_in(history) if j["listed"]}
+    for b in found:
+        if b.kind != "export" and not b.stages["listed"][0] and (
+                b.job_id in marked if b.job_id else claims.job_key(b.name).lower() in names):
+            b.stages["listed"] = (True, "marked")
+            _next(b)
 
 
 def _mtime(path):

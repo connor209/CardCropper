@@ -264,7 +264,7 @@
   }
 
   /**
-   * [{ id, name, created, cards }] from a /jobs/history answer, newest first.
+   * [{ id, name, created, cards, listed }] from a batch history, newest first.
    * `created` is a time in ms, or 0. Reads it as cu_jobs.jobs_in does.
    */
   function jobsIn(history) {
@@ -274,16 +274,44 @@
       if (!node || typeof node !== "object") return;
       if (Array.isArray(node)) return node.forEach(walk);
       const id = node.jobId || node.id || node._id;
-      const name = node.jobName || node.job_name || ("id" in node || "jobId" in node ? node.name : "");
+      const name = node.jobName || node.job_name || ("id" in node || "jobId" in node ? node.name : "")
+        || (node.jobId && node.settings && node.settings.sku_prefix) || "";
       if (typeof name === "string" && name && id && !seen.has(String(id))) {
         seen.add(String(id));
-        const cards = node.cardCount || node.cards;
+        const cards = node.cardCount || node.cards || (node.results && node.results.totalCards);
         found.push({ id: String(id), name, cards: Array.isArray(cards) ? cards.length : Number(cards) || 0,
-                     created: new Date(node.createdAt || node.created || node.date || 0).getTime() || 0 });
+                     created: new Date(node.createdAt || node.created || node.date || 0).getTime() || 0,
+                     listed: node.listed === true });
       }
       for (const [k, v] of Object.entries(node)) if (k !== "cards" && k !== "results") walk(v);
     })(history);
     return found.sort((a, b) => b.created - a.created);
+  }
+
+  /**
+   * Every batch, from the Previous Batches page's own list, a page at a time:
+   * { jobs, complete: true }. (`/jobs/history` answers with only the latest.)
+   * `get(path)` reads one page. A list with some missing would hand out batch
+   * codes already used, so it is counted against the total, and throws.
+   */
+  async function allJobs(get, onPage) {
+    const jobs = [];
+    const seen = new Set();
+    let total = null;
+    for (let page = 1; page < 1000; page++) {
+      const res = await get(`/jobs/history/view?tab=batches&listed=all&sort=date&order=desc&page=${page}`);
+      if (!res || !Array.isArray(res.jobs)) throw new Error("CardUploader's batch list is not in the form expected: its site may have changed");
+      if (res.totals && res.totals.batches != null) total = res.totals.batches;
+      const fresh = res.jobs.filter((j) => !seen.has(j.jobId || j.id));
+      fresh.forEach((j) => seen.add(j.jobId || j.id));
+      jobs.push(...fresh);
+      if (onPage) onPage(jobs.length, total);
+      if (!fresh.length || (total != null && jobs.length >= total)) break;
+    }
+    if (total == null || jobs.length < total) {
+      throw new Error(`CardUploader gave ${jobs.length} of ${total == null ? "?" : total} batches. Try again in a moment`);
+    }
+    return { jobs, complete: true };
   }
 
   /** Request bodies for POST /inventory/batch, `per` cards each. */
@@ -339,7 +367,7 @@
   }
 
   const api = { CONDITION_NAMES, YGO_MIN_PRICE, cards, gameOfTcg, conditionCode, swapCondition,
-                swapVariant, tcgplayerSku, changeFiles, plan, overview, receipt, jobsIn, requests, verify, syncStatuses };
+                swapVariant, tcgplayerSku, changeFiles, plan, overview, receipt, jobsIn, allJobs, requests, verify, syncStatuses };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CCPush = api;
 })(typeof self !== "undefined" ? self : this);

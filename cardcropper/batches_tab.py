@@ -185,7 +185,9 @@ class BatchesTab(ttk.Frame):
         def run():
             try:
                 here = pipeline.scan(root)
-                away = pipeline.remote(cu_jobs.saved_history() or {}, [b.name for b in here])
+                history = cu_jobs.saved_history() or {}
+                pipeline.mark_listed(here, history)
+                away = pipeline.remote(history, [b.name for b in here])
                 waiting = len(today._downloads_waiting())         # noqa: SLF001
                 self.events.put(("ok", (here + away, waiting)))
             except Exception as exc:                          # noqa: BLE001
@@ -247,7 +249,7 @@ class BatchesTab(ttk.Frame):
         """Which of SHOW a batch is under."""
         if not b.worked and claims.someone_elses(self._claims(b)):
             return "theirs"
-        if b.kind == "remote":
+        if b.kind == "remote" and b.next_page:
             return "remote"
         return "todo" if b.next_page else "done"
 

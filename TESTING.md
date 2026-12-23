@@ -35,7 +35,7 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Extension panel shows **Copy token for CardCropper**; it copies.
 - [ ] Tools → CardUploader jobs → paste → **List my jobs** shows your jobs.
 - [ ] **Fetch job data** saves `job-<batch>.json` beside the right manifest.
-- [ ] On Previous Batches, the extension (0.1.8) lists your batches: tick three, **Save job data**, then **Collect from Downloads** files all three.
+- [ ] On Previous Batches, the extension (0.1.10) lists every batch not marked listed, the same number the page shows: tick three, **Save job data**, then **Collect from Downloads** files all three.
 - [ ] Save job data from the extension, then **Collect from Downloads** files it.
 - [ ] An expired token gives a clear message, not a crash.
 - [ ] **CardUploader page** (List & price): every fetched job is in the Job

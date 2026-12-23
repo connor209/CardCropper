@@ -18,6 +18,7 @@ What it pins down:
 """
 
 import csv
+import gc
 import os
 import shutil
 import sys
@@ -396,7 +397,11 @@ def board_checks(work):
     from cardcropper.conditioning import settings_dir
     with open(os.path.join(settings_dir(), "carduploader-history.json"), "w", encoding="utf-8") as fh:
         _json.dump({"jobs": [{"jobName": n, "id": f"id-{n}", "cardCount": 50,
-                              "createdAt": "2026-12-20T10:00:00Z"} for n in ("PA", "PX", "PY")]}, fh)
+                              "listed": n in ("PB", "PZ"),
+                              "createdAt": "2026-12-20T10:00:00Z"} for n in ("PA", "PX", "PY", "PZ")]}, fh)
+    marked = [b for b in pipeline.scan(root) if b.name == "PB"]
+    pipeline.mark_listed(marked, [{"jobId": "id-PB", "jobName": "PB", "listed": True}])
+    check(marked[0].next_step == "Done", "a batch marked listed on CardUploader is still to do")
     theirs = [{"job_key": k, "stage": "grading", "computer": "OTHER", "who": "Sam", "state": "working",
                "done_count": 23, "total_count": 50, "updated_at": "2099-01-01T00:00:00Z"}
               for k in ("PX", "PC")]
@@ -437,8 +442,8 @@ def board_checks(work):
         check("Collect 1" in bt.collect_btn.cget("text"), "downloads not offered")
         check(show("todo") == ["PB"], f"to do: {show('todo')}")
         check(sorted(show("theirs")) == ["PC", "PX"], f"theirs: {show('theirs')}")
-        check(show("remote") == ["PY"] and sorted(show("done")) == ["OLD", "PA"], f"{show('remote')} {show('done')}")
-        check(len(show("all")) == 6 and "2 someone else's" in bt.status.cget("text"), bt.status.cget("text"))
+        check(show("remote") == ["PY"] and sorted(show("done")) == ["OLD", "PA", "PZ"], f"{show('remote')} {show('done')}")
+        check(len(show("all")) == 7 and "2 someone else's" in bt.status.cget("text"), bt.status.cget("text"))
         row = {b.name: i for i, b in bt.batches.items()}
         check("grading by Sam (23 of 50)" in bt.tv.set(row["PX"], "who"), "who")
         # Ticks stay when the row is filtered away, and the buttons act on them all.
@@ -468,7 +473,7 @@ def board_checks(work):
             pump(lambda: len(asked) > n and not bt.worker.is_alive())
             check("Fetched 3 of 3" in asked[-1], asked[-1])
             w.update()
-            pump(lambda: sorted(show("done")) == ["OLD", "PA", "PB", "PY"])   # PC is still Sam's
+            pump(lambda: sorted(show("done")) == ["OLD", "PA", "PB", "PY", "PZ"])   # PC is still Sam's
         finally:
             cu_jobs.fetch_job = real
             cu_window._TOKEN["value"] = ""
@@ -1702,10 +1707,39 @@ def push_safety_checks(work):
     os.utime(hist, (_time.time() - 3 * 86400,) * 2)
     check("3 day(s) old" in make("s5", "--history", hist), "codes picked from an old history")
     os.utime(hist)
+    # Only the latest batch, as /jobs/history answers now: refused, and never over a full list.
+    from cardcropper import batches, carduploader_api
+    one = [{"id": "x", "jobId": "x", "jobName": "OX - Pokemon English", "listed": True,
+            "settings": {"tcg": "pokemon english", "sku_prefix": "OX"}, "results": {"totalCards": 50}}]
+    partial = os.path.join(work, "carduploader-history.json")
+    with open(partial, "w", encoding="utf-8") as fh:
+        _json.dump(one, fh)
+    check("only your latest batch" in make("s6", "--history", partial), "codes picked from one batch")
+    # Every page is read; a short list is an error. A renamed batch's code still counts.
+    every = [dict(one[0], id=f"i{i}", jobId=f"i{i}", jobName=f"Lot {i}",
+                  settings={"tcg": "pokemon english", "sku_prefix": "PJ" if i == 70 else "OX"})
+             for i in range(120)]
+
+    def pages(of):
+        def get(p):
+            n = int(p.split("&page=")[1])
+            return {"jobs": every[(n - 1) * 50:n * 50], "totals": {"batches": of}}
+        return get
+    whole = carduploader_api.history(get=pages(120))
+    check(len(whole["jobs"]) == 120 and batches.next_codes(batches.job_names(whole), "pokemon") == ["PK"],
+          "history pages")
+    try:
+        carduploader_api.history(get=pages(121))
+        check(False, "a short list passed for all of them")
+    except RuntimeError as exc:
+        check("120 of 121" in str(exc), exc)
     check(make("s4", "--history", hist) == ["manifest-WE.json"], "a spent code came back")
     cu_jobs.fetch_history("t", get=lambda token: {"jobs": [{"jobName": "WZ", "id": "9"}]})
     with open(os.path.join(settings_dir(), "carduploader-history.json"), encoding="utf-8") as fh:
         check("WZ" in fh.read(), "listing the jobs did not keep the history")
+    cu_jobs.collect_downloads(work, downloads=work)
+    with open(os.path.join(settings_dir(), "carduploader-history.json"), encoding="utf-8") as fh:
+        check("WZ" in fh.read(), "a one-batch history replaced the full one")
 
     # Graded on the other computer: says so before pricing; not when the grades are here.
     row = {"job_key": "WA", "stage": "grading", "computer": "OTHER-PC", "who": "Sam", "state": "done",
@@ -2068,17 +2102,28 @@ def window_checks():
         return
     root.destroy()
     chart_hover_checks()
+    gc.collect()        # the last windows, on this thread: from a worker each waits a second
     review_panel_checks(tempfile.mkdtemp(prefix="cc-panel-"))
+    gc.collect()
     cu_tab_checks(tempfile.mkdtemp(prefix="cc-cutab-"))
+    gc.collect()
     price_batch_checks(tempfile.mkdtemp(prefix="cc-pricebatch-"))
+    gc.collect()
     eye_variant_checks(tempfile.mkdtemp(prefix="cc-eyevariant-"))
+    gc.collect()
     claim_checks(tempfile.mkdtemp(prefix="cc-claims-"))
+    gc.collect()
     one_push_checks(tempfile.mkdtemp(prefix="cc-onepush-"))
+    gc.collect()
     several_batches_checks(tempfile.mkdtemp(prefix="cc-several-"))
     fetch_several_checks()
+    gc.collect()
     cu_several_checks(tempfile.mkdtemp(prefix="cc-cusev-"))
+    gc.collect()
     push_safety_checks(tempfile.mkdtemp(prefix="cc-psafe-"))
+    gc.collect()
     board_checks(tempfile.mkdtemp(prefix="cc-board-"))
+    gc.collect()
     grade_undo_checks(tempfile.mkdtemp(prefix="cc-gundo-"))
     from cardcropper import gui, guide, ui, updater
     import cardcropper.shell as shell_mod
