@@ -478,15 +478,29 @@ def comps_from_result(x, r):
     }
 
 
-def apply_results(batch, by_sku):
+def still_asked(r, settings, card):
+    """
+    Whether `card` (what Comp Finder was asked) is still what row `r` is. A
+    card graded or re-printed while its answer was on the way is not: the
+    answer is another condition's price.
+    """
+    now = card_for_row(r, settings)
+    return all(now[k] == card.get(k) for k in now if k != "current_price")
+
+
+def apply_results(batch, by_sku, asked=None):
     """
     Put answers on rows. A price you typed or set from picks stays; one that
     was only the old sold-comps figure follows the new one. New sales drop the
-    old picks and any Checked mark.
+    old picks and any Checked mark. With `asked` ({sku: the card sent}), an
+    answer to a question the row has since moved on from is left off it.
     """
     rows = []
     for r in batch["rows"]:
         x = by_sku.get(r["sku"])
+        if x is not None and asked is not None and r["sku"] in asked \
+                and not still_asked(r, batch["settings"], asked[r["sku"]]):
+            x = None
         if x is None:
             rows.append(r)
             continue
@@ -894,6 +908,25 @@ def save(batch, path):
         fh.write("\n")
     os.replace(tmp, path)
     return path
+
+
+#: One file holding several jobs' change files, for one pick in the extension.
+TOGETHER_KIND = "cardcropper-changes-set"
+TOGETHER_FILE = "push-together.json"
+
+
+def write_together(paths, folder):
+    """
+    `push-together.json`: the change files at `paths`, whole and in order, so
+    several jobs go to the extension as one file. Written over each time.
+    """
+    files = []
+    for p in paths:
+        with open(p, encoding="utf-8") as fh:
+            files.append(json.load(fh))
+    os.makedirs(folder, exist_ok=True)
+    return save({"kind": TOGETHER_KIND, "version": VERSION, "written": _now(), "files": files},
+                os.path.join(folder, TOGETHER_FILE))
 
 
 def load(path):

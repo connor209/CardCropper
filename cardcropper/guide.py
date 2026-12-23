@@ -327,6 +327,12 @@ own, for a second screen."""),
 5. Write change file — the Ready and Checked prices that differ from CardUploader's, with
    your grades and variant decisions — then the extension's Apply a change file.
 
+Several at once: Open several… and click the batches to open. They become one list with a
+Batch column — price them all in one press and leave it running, work every Check first card
+together, and Grade by eye runs from the end of one batch into the next. Write change file
+writes each batch's own, and push-together.json (in the Batches folder) holding them all: pick
+that one file in the extension, on any CardUploader batch.
+
 Joins a listing: CardUploader is adding the card to a listing you already have, which keeps
 its price — it is never priced and the change file leaves it alone. Another copy: a second
 copy of a card in this batch; the first copy is priced and the rest follow it.

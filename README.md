@@ -852,6 +852,27 @@ Then work the list, card by card or in bulk:
   either drops the comps (they were for the other choice) and keeps your
   prices.
 
+**Several batches at once.** **Open several…** opens the batches you click as one
+list, with a Batch column:
+
+- **£ Price batch** prices them all in one run (about six cards a minute when
+  nothing is cached), so it can be left going. Grading, checking and typing
+  prices carry on meanwhile.
+- **Check first** cards from every batch are worked as one list, and
+  **Selected ▾** edits across batches.
+- **Grade by eye…** runs on from the last card of one batch into the first
+  ungraded card of the next; ← →, **Next batch ▶** and Ctrl+Z cross over too.
+  Each batch is claimed as the run reaches it and let go as it moves on.
+- **Write change file** writes every batch's own `changes-<job>.json`, and
+  `push-together.json` in the Batches folder holding all of them, for one pick
+  in the extension. It is written over each time.
+
+Each batch keeps its own grades, prices, settings and change file, exactly as
+if it had been opened alone. Two jobs that share a SKU are not opened together.
+
+A card graded or re-printed while its price is on the way is not given that
+price — it was for the old condition — and is priced again when the run ends.
+
 A price you typed or set from picks is never overwritten by pricing again; new
 sales drop old picks and Checked marks. The batch is kept beside the job as
 `pricebatch-<job>.json` and saved after every change, so it survives the
@@ -1458,7 +1479,9 @@ with a different scaling may capture slightly off.
 the listing rules), the prices and the variant switches into
 `changes-<job>.json`. Apply it with the Chrome extension in `extension/`: it
 shows the diff, applies only on a click, a few cards a second, stops at the
-first error, waits for eBay sync on listed cards and re-reads to verify. See
+first error, waits for eBay sync on listed cards and re-reads to verify.
+Several change files, or `push-together.json`, are shown as one diff and
+applied batch by batch; a problem in one and the rest are not begun. See
 [extension/README.md](extension/README.md).
 
 ## From the command line

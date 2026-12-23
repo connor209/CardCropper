@@ -208,6 +208,26 @@
     return { tcg, game, items, refused, rows };
   }
 
+  /**
+   * The change files in what was picked: each a change file, or CardCropper's
+   * push-together.json holding several. Alone, a file may leave its job to the
+   * panel; with others, each must name its own, and no job may come twice.
+   */
+  function changeFiles(picked) {
+    const files = picked.flatMap((f) => (f && f.kind === "cardcropper-changes-set" ? f.files || [] : [f]));
+    if (!files.length) throw new Error("no change files in there");
+    const seen = new Set();
+    for (const f of files) {
+      if (!f || f.kind !== "cardcropper-changes") throw new Error("not a CardCropper change file");
+      if (files.length === 1) break;
+      const name = f.jobName || f.jobId || "one of them";
+      if (!f.jobId) throw new Error(`the change file for ${name} has no jobId: apply it on its own`);
+      if (seen.has(f.jobId)) throw new Error(`${name} is in there twice: pick one change file per batch`);
+      seen.add(f.jobId);
+    }
+    return files;
+  }
+
   /** Request bodies for POST /inventory/batch, `per` cards each. */
   function requests(jobId, tcg, items, per = 3) {
     const out = [];
@@ -261,7 +281,7 @@
   }
 
   const api = { CONDITION_NAMES, YGO_MIN_PRICE, cards, gameOfTcg, conditionCode, swapCondition,
-                swapVariant, tcgplayerSku, plan, requests, verify, syncStatuses };
+                swapVariant, tcgplayerSku, changeFiles, plan, requests, verify, syncStatuses };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CCPush = api;
 })(typeof self !== "undefined" ? self : this);

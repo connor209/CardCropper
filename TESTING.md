@@ -53,6 +53,12 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Selected ▾ edits only the selected rows on screen.
 - [ ] Write change file: only Ready / Checked prices go; held cards are named. Apply with the extension.
 
+- [ ] CardUploader jobs…: select several jobs, Fetch job data once — all are saved.
+- [ ] **Open several…**: two or three small batches in one list with a Batch column; one £ Price batch does them all.
+- [ ] Grade by eye… from there runs from one batch into the next; Ctrl+Z goes back over the join.
+- [ ] Grade a card while pricing runs: it is priced again at the new condition afterwards.
+- [ ] Write change file, then pick `push-together.json` in the extension (0.1.6 — reload it): one diff, a heading per batch. **First time: small batches, and check them in CardUploader before a big run.**
+
 ## 3c. Stream labels
 - [ ] Pick a graded job: every graded card is listed; HOLD cards say so; the preview looks like the labels you print now.
 - [ ] Vintage NM shows LP; Include cards not graded adds the rest, marked.
