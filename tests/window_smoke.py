@@ -304,6 +304,17 @@ def daily_checks(work):
           f"collect wrong: {moved}")
     check(os.path.exists(os.path.join(downloads, "job-application.json")),
           "a file that is not job data must be left alone")
+    # Several batches the extension saved as one file: each filed where it belongs.
+    several = os.path.join(downloads, "carduploader-jobs-2-batches.json")
+    with open(several, "w") as fh:
+        _json.dump({"kind": "cardcropper-jobs", "jobs": [
+            {"jobName": n, "jobId": f"m-{n}", "results": {"cards": [{"sku": f"{n}1"}]}}
+            for n in ("KZ", "KX")]}, fh)
+    moved = [t for _, t in cu_jobs.collect_downloads(root, downloads)]
+    check(moved == [path, os.path.join(root, "KX", "job-KX.json")], f"several filed wrong: {moved}")
+    with open(path) as fh:
+        check(_json.load(fh)["jobId"] == "m-KZ", "KZ was not refreshed")
+    check(not os.path.exists(several), "the collected file is still in Downloads")
 
 
 def market_checks(work):

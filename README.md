@@ -196,6 +196,9 @@ job data** saves `job-<batch>.json` beside the batch's manifest — read-only;
 the token (your CardUploader sign-in session) works until you sign out and is
 kept in memory only. **Collect from
 Downloads** files the job data and history the extension saved, with no token.
+For several batches that way, tick them under **Save several batches** in the
+extension (it opens on CardUploader's Previous Batches page): they come down as
+one file, and Collect files each in its own folder.
 The saved history fills Batch & price's history box, so a batch code is never
 reused.
 

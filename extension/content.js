@@ -10,6 +10,7 @@
  *  - Copy the session (cookie) for CardCropper's read-only "CardUploader jobs".
  *  - Save job data (GET /jobs/{id}/data) and batch history (GET /jobs/history)
  *    as JSON files for CardCropper to read.
+ *  - Save several ticked batches' job data as one file, read one at a time.
  *  - Apply a CardCropper change file: read the job fresh, show the diff
  *    (listed cards apart — edits to them push to eBay), and only on a click
  *    POST /inventory/batch a few cards at a time, stopping at the first error;
@@ -152,6 +153,12 @@
       .chg { grid-column: 2; justify-content: flex-start }
       .bhead { flex-wrap: wrap } .bsum { flex-basis: 60% }
     }
+    .jobs { max-height: 300px; overflow: auto; border: 1px solid #e0e4ec; border-radius: 6px; margin: 8px 0 }
+    .job { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto auto; gap: 10px; align-items: center;
+           padding: 6px 10px; border-top: 1px solid #f0f2f6; cursor: pointer; user-select: none }
+    .job:first-child { border-top: 0 }
+    .job:hover { background: #f5f7fb } .job.on { background: #e9eeff }
+    .job input { width: 16px; height: 16px; margin: 0 }
     .bar { height: 6px; background: #e3e6ed; border-radius: 9px; overflow: hidden; margin-bottom: 8px }
     .bar i { display: block; height: 100%; width: 0; background: #1a7f37; transition: width .3s }
     .bar.bad i { background: #b3261e }
@@ -169,6 +176,22 @@
         <span class="muted small" id="picked">push-together.json for several batches, or changes-….json for one. Nothing is sent until you press Apply.</span>
       </div>
       <div id="diff"></div>
+      <details class="box" id="many" style="margin-top:10px">
+        <summary>Save several batches</summary>
+        <div>
+          <div class="row">
+            <input type="text" id="find" placeholder="Find: PD, PJ, OM" aria-label="Find batches" style="flex:1;width:auto;margin:0">
+            <button id="tickShown">Tick all shown</button>
+            <button id="untick">Clear</button>
+            <button id="relist">Refresh</button>
+          </div>
+          <div class="jobs" id="jobs" hidden></div>
+          <div class="row">
+            <button class="go" id="saveMany" disabled>Save job data</button>
+            <span class="muted small" id="manySay" role="status" style="flex:1"></span>
+          </div>
+        </div>
+      </details>
       <details class="box" id="tools" open style="margin-top:10px">
         <summary>Job data and token</summary>
         <div>
@@ -217,6 +240,8 @@
     if (msg && msg.type === "cc-toggle") {
       host.style.display = host.style.display === "none" ? "block" : "none";
       if (!$("job").value) $("job").value = jobIdFromPage();
+      // On a page that is not one batch (Previous Batches), the list is what is wanted.
+      if (host.style.display !== "none" && !jobIdFromPage() && !pending.length) $("many").open = true;
       reply({ ok: true });
     }
   });
@@ -250,6 +275,110 @@
       download("carduploader-history.json", data);
       log("saved batch history — use it in CardCropper's Batch & price tab", "ok");
     } catch (e) { log(e.message, "warn"); }
+  };
+
+  // ------------------------------------------------------------ several batches' job data
+
+  let jobs = null;                // [{ id, name, created, cards, row, tick }], once listed
+  let lastTicked = -1;
+  let working = false;            // listing, or saving
+  const manySay = (text, cls = "muted") => { $("manySay").className = `${cls} small`; $("manySay").textContent = text; };
+  const ticked = () => (jobs || []).filter((j) => j.tick.checked);
+  const shown = () => (jobs || []).filter((j) => !j.row.hidden);
+
+  function manyTotals() {
+    const n = ticked().length;
+    for (const j of jobs || []) { j.row.classList.toggle("on", j.tick.checked); j.tick.disabled = working; }
+    $("saveMany").textContent = n ? `Save job data for ${count(n, "batch", "batches")}` : "Save job data";
+    $("saveMany").disabled = working || !n;
+    for (const id of ["relist", "tickShown", "untick"]) $(id).disabled = working;
+  }
+
+  function filterJobs() {
+    const want = $("find").value.toLowerCase().split(",").map((w) => w.trim()).filter(Boolean);
+    for (const j of jobs || []) j.row.hidden = want.length > 0 && !want.some((w) => j.name.toLowerCase().startsWith(w));
+    lastTicked = -1;
+  }
+
+  async function listJobs() {
+    if (working) return;
+    working = true;
+    manyTotals();
+    manySay("Reading your batches…");
+    try {
+      const keep = new Set(ticked().map((j) => j.id));
+      const found = P.jobsIn(await api("GET", "/jobs/history"));
+      $("jobs").innerHTML = "";
+      jobs = found.map((j) => {
+        const tick = el("input");
+        tick.type = "checkbox";
+        tick.checked = keep.has(j.id);
+        const row = el("label", "job", null, tick, el("b", "", j.name),
+                       el("span", "muted small", j.cards ? count(j.cards, "card") : ""),
+                       el("span", "muted small", j.created ? new Date(j.created).toLocaleDateString("en-GB") : ""));
+        const job = { ...j, row, tick };
+        tick.onclick = (ev) => {
+          const list = shown();
+          const at = list.indexOf(job);
+          if (ev.shiftKey && lastTicked >= 0) {
+            for (let i = Math.min(at, lastTicked); i <= Math.max(at, lastTicked); i++) list[i].tick.checked = tick.checked;
+          }
+          lastTicked = at;
+          manySay("");
+          manyTotals();
+        };
+        $("jobs").append(row);
+        return job;
+      });
+      $("jobs").hidden = !jobs.length;
+      filterJobs();
+      manySay(jobs.length ? `${count(jobs.length, "batch", "batches")}. Shift-click ticks a run of them.` : "CardUploader lists no batches.");
+    } catch (e) { manySay(`Could not list your batches: ${e.message}`, "warn"); }
+    working = false;
+    manyTotals();
+  }
+
+  $("many").addEventListener("toggle", () => { if ($("many").open && !jobs) listJobs(); });
+  $("relist").onclick = listJobs;
+  $("find").oninput = filterJobs;
+  $("tickShown").onclick = () => { shown().forEach((j) => { j.tick.checked = true; }); manySay(""); manyTotals(); };
+  $("untick").onclick = () => { (jobs || []).forEach((j) => { j.tick.checked = false; }); manySay(""); manyTotals(); };
+
+  // One file for them all: Chrome asks before a page's second download, and
+  // drops the rest without a word if that was ever refused.
+  $("saveMany").onclick = async () => {
+    const todo = ticked();
+    const twice = todo.find((j, i) => todo.some((k, n) => n < i && k.name.toLowerCase() === j.name.toLowerCase()));
+    if (twice) return manySay(`Two ticked batches are called ${twice.name}, and CardCropper keeps one job per name. Untick one.`, "warn");
+    working = true;
+    manyTotals();
+    const got = [];
+    const failed = [];
+    for (let i = 0; i < todo.length; i++) {
+      const j = todo[i];
+      manySay(`Reading ${j.name} (${i + 1} of ${todo.length}). Keep this tab open.`);
+      try {
+        if (i) await sleep(400);
+        const data = await api("GET", `/jobs/${j.id}/data`);
+        if (!P.cards(data).length) throw new Error("no cards in its data");
+        data.jobId = data.jobId || j.id;
+        data.jobName = data.jobName || j.name;
+        got.push(data);
+        j.tick.checked = false;            // what is still ticked is what is still to save
+      } catch (e) {
+        failed.push(`${j.name}: ${e.message}`);
+        if (/HTTP (401|403|429)/.test(e.message)) {      // nor would the rest be answered
+          if (i + 1 < todo.length) failed.push(`not tried: ${todo.slice(i + 1).map((k) => k.name).join(", ")}`);
+          break;
+        }
+      }
+    }
+    if (got.length === 1) download(`job-${got[0].jobName}.json`, got[0]);
+    else if (got.length) download(`carduploader-jobs-${got.length}-batches.json`, { kind: "cardcropper-jobs", jobs: got });
+    const saved = got.length ? `Saved ${count(got.length, "batch", "batches")} to Downloads. In CardCropper: CardUploader jobs… → Collect from Downloads.` : "Nothing saved.";
+    manySay(failed.length ? `${saved} Not saved (still ticked): ${failed.join("; ")}` : saved, failed.length ? "warn" : "ok");
+    working = false;
+    manyTotals();
   };
 
   // ------------------------------------------------------------ apply
@@ -286,6 +415,7 @@
       pending = batches;
       $("picked").textContent = picked.map((f) => f.name).join(", ");
       $("tools").open = false;
+      $("many").open = false;
       $("logBox").open = false;
       showDiff();
     } catch (e) {

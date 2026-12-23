@@ -96,4 +96,11 @@ p.rows.find((r) => r.field === "price").old = "";
 assert.strictEqual(P.overview(p).n.value, 0, "a first price is not a rise");
 o = P.overview(P.plan(file([{ sku: "KA7", field: "price", value: "2.49" }], "pokemon"), job));
 assert.deepStrictEqual([o.n.cards, o.n.price, o.n.same], [1, 0, 1], "a price it already has is no change");
+
+// The batch list: newest first, once each, and a job's cards are not batches.
+assert.deepStrictEqual(P.jobsIn({ data: { jobs: [
+  { jobId: "a", jobName: "PD", cardCount: 50, createdAt: "2026-12-20T10:00:00Z", cards: [{ id: "c1", name: "Lugia" }] },
+  { id: "b", name: "PJ", cards: [{ id: "c2", name: "Natu" }], createdAt: "2026-12-21T10:00:00Z" },
+  { id: "b", name: "PJ" }, { id: "x" }] } }).map((j) => [j.id, j.name, j.cards]), [["b", "PJ", 1], ["a", "PD", 50]]);
+assert.deepStrictEqual(P.jobsIn({ success: true }), []);
 console.log("extension push: ok");
