@@ -20,6 +20,12 @@ CardUploader page, exactly as the batch page would make it.
 
 - **Save job data** writes `job-<batch>.json` (`GET /jobs/{id}/data`). CardCropper's
   Variants tab, `--cli price` and `--cli changes` read it.
+- **Save several batches** lists your batches (it opens by itself on a page that
+  is not one batch, such as Previous Batches). Tick the ones you want
+  (Shift-click for a run; Find takes several, `PD, PJ, OM`) and **Save job data**
+  reads them one at a time into one `carduploader-jobs-….json`. CardCropper's
+  **Collect from Downloads** (in its CardUploader jobs window) files each beside
+  its batch. One that could not be read is named and stays ticked. Read-only.
 - **Save batch history** writes `carduploader-history.json` (`GET /jobs/history`).
   `--cli batch --history` reads it so a batch code is never reused.
 - **Copy token for CardCropper** copies this tab's session (CardUploader's

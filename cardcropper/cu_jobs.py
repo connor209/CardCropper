@@ -11,7 +11,8 @@ Two ways in, both through the user's own logged-in session:
   memory only, never written down.
 * **Collect from Downloads.** The extension's "Save job data" and "Save batch
   history" buttons write `job-<name>.json` and `carduploader-history.json` to
-  Downloads; the app files each where it belongs.
+  Downloads; the app files each where it belongs. "Save several batches"
+  writes one `carduploader-jobs-….json` holding every job ticked.
 
 Where a job belongs: beside its batch's `manifest-<code>.json` (the job is
 named after the batch code), which is where Variants, Batch & price and the
@@ -105,7 +106,8 @@ def downloads_dir():
 def collect_downloads(root=None, downloads=None, since_days=14):
     """
     File the extension's saves from Downloads: each job-<name>.json beside its
-    batch, and the newest carduploader-history.json into the settings folder
+    batch, every job in a carduploader-jobs-….json (several batches saved
+    together) likewise, and the newest carduploader-history.json into the settings folder
     (where Batch & price can find it). Files are copied, then the copy in
     Downloads is removed. Returns [(from, to)].
     """
@@ -131,18 +133,29 @@ def collect_downloads(root=None, downloads=None, since_days=14):
                                                    or data.get("jobId")):
                 continue        # a file called job-… that is not CardUploader job data
             name = data.get("jobName") or n[len("job-"):-len(".json")]
-            path = save_job(data, name, root)
+            paths = [save_job(data, name, root)]
+        elif n.startswith("carduploader-jobs"):
+            try:
+                with open(src, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict) or data.get("kind") != "cardcropper-jobs":
+                continue
+            # A job that cannot be written raises, and the file stays in
+            # Downloads with every one of them to collect again.
+            paths = [save_job(j, None, root) for j in data.get("jobs") or []]
         elif n.startswith("carduploader-history"):
             os.makedirs(settings_dir(), exist_ok=True)
-            path = os.path.join(settings_dir(), "carduploader-history.json")
-            shutil.copyfile(src, path)
+            paths = [os.path.join(settings_dir(), "carduploader-history.json")]
+            shutil.copyfile(src, paths[0])
         else:
             continue
         try:
             os.remove(src)
         except OSError:
             pass
-        moved.append((src, path))
+        moved += [(src, p) for p in paths]
     return moved
 
 

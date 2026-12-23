@@ -30,6 +30,7 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] Extension panel shows **Copy token for CardCropper**; it copies.
 - [ ] Tools → CardUploader jobs → paste → **List my jobs** shows your jobs.
 - [ ] **Fetch job data** saves `job-<batch>.json` beside the right manifest.
+- [ ] On Previous Batches, the extension (0.1.8) lists your batches: tick three, **Save job data**, then **Collect from Downloads** files all three.
 - [ ] Save job data from the extension, then **Collect from Downloads** files it.
 - [ ] An expired token gives a clear message, not a crash.
 - [ ] **CardUploader page** (List & price): every fetched job is in the Job
@@ -58,7 +59,7 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] **Open several…**: two or three small batches in one list with a Batch column; one £ Price batch does them all.
 - [ ] Grade by eye… from there runs from one batch into the next; Ctrl+Z goes back over the join.
 - [ ] Grade a card while pricing runs: it is priced again at the new condition afterwards.
-- [ ] Write change file, then pick `push-together.json` in the extension (0.1.7 — reload it): totals at the top, a box per batch, a line per card; untick a batch and Apply leaves it out. **First time: small batches, and check them in CardUploader before a big run.**
+- [ ] Write change file, then pick `push-together.json` in the extension (0.1.8 — reload it): totals at the top, a box per batch, a line per card; untick a batch and Apply leaves it out. **First time: small batches, and check them in CardUploader before a big run.**
 
 ## 3c. Stream labels
 - [ ] Pick a graded job: every graded card is listed; HOLD cards say so; the preview looks like the labels you print now.

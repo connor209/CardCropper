@@ -257,6 +257,29 @@
     return { cards: list, n };
   }
 
+  /**
+   * [{ id, name, created, cards }] from a /jobs/history answer, newest first.
+   * `created` is a time in ms, or 0. Reads it as cu_jobs.jobs_in does.
+   */
+  function jobsIn(history) {
+    const found = [];
+    const seen = new Set();
+    (function walk(node) {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) return node.forEach(walk);
+      const id = node.jobId || node.id || node._id;
+      const name = node.jobName || node.job_name || ("id" in node || "jobId" in node ? node.name : "");
+      if (typeof name === "string" && name && id && !seen.has(String(id))) {
+        seen.add(String(id));
+        const cards = node.cardCount || node.cards;
+        found.push({ id: String(id), name, cards: Array.isArray(cards) ? cards.length : Number(cards) || 0,
+                     created: new Date(node.createdAt || node.created || node.date || 0).getTime() || 0 });
+      }
+      for (const [k, v] of Object.entries(node)) if (k !== "cards" && k !== "results") walk(v);
+    })(history);
+    return found.sort((a, b) => b.created - a.created);
+  }
+
   /** Request bodies for POST /inventory/batch, `per` cards each. */
   function requests(jobId, tcg, items, per = 3) {
     const out = [];
@@ -310,7 +333,7 @@
   }
 
   const api = { CONDITION_NAMES, YGO_MIN_PRICE, cards, gameOfTcg, conditionCode, swapCondition,
-                swapVariant, tcgplayerSku, changeFiles, plan, overview, requests, verify, syncStatuses };
+                swapVariant, tcgplayerSku, changeFiles, plan, overview, jobsIn, requests, verify, syncStatuses };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CCPush = api;
 })(typeof self !== "undefined" ? self : this);

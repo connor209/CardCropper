@@ -51,8 +51,8 @@ class JobsWindow(tk.Toplevel):
         ui.tip(self.list_btn, "Read your recent CardUploader jobs (GET /jobs/history).")
         b = ttk.Button(f, text="Collect from Downloads", command=self.collect)
         b.grid(row=2, column=3, padx=(6, 0))
-        ui.tip(b, "File the job-<batch>.json and carduploader-history.json the extension "
-                  "saved to Downloads: each job beside its batch's manifest, the history "
+        ui.tip(b, "File what the extension saved to Downloads (one batch, several "
+                  "together, or the history): each job beside its batch's manifest, the history "
                   "into the settings folder. No token needed.")
 
         wrap, self.tv = ui.tree(f, (("name", "Job", 120), ("created", "Created", 150),
@@ -178,7 +178,8 @@ class JobsWindow(tk.Toplevel):
                     self.status.configure(
                         text=(f"Filed {len(data)} file(s): " + "; ".join(
                             os.path.basename(t) + " → " + os.path.dirname(t)
-                            for _, t in data[:3])) if data else
+                            for _, t in data[:3])
+                              + (f"; and {len(data) - 3} more" if len(data) > 3 else "")) if data else
                         "Nothing from the extension in Downloads.",
                         foreground=ui.C["ok"] if data else ui.C["muted"])
                     for _, t in data:
