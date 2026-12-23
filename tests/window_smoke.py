@@ -336,6 +336,13 @@ def board_checks(work):
     receipt(True, 2, [job("PA")], when="2026-12-23T18:50:00Z")
     receipt(False, 1, when="2026-12-23T17:00:00Z")
     check(at("PA").stages["pushed"][0], "an older receipt replaced a newer")
+    # Two saves in one tick of the clock, at one size: the second is still seen.
+    was, seen = os.stat(pbp), pipeline.price_summary(pbp)["print"]
+    price(699)
+    os.utime(pbp, ns=(was.st_atime_ns, was.st_mtime_ns))
+    check(os.stat(pbp).st_size == was.st_size and pipeline.price_summary(pbp)["print"] != seen,
+          "an edit in the same tick was missed")
+    price(499)
     # A receipt for another change file says nothing about this one; the job's own data does.
     os.remove(cu_jobs.receipt_path("PA", root))
     made = "2020-01-01T00:00:00"

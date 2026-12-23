@@ -82,6 +82,15 @@ def _key(path):
     return (path, st.st_size, st.st_mtime)
 
 
+def _settled(k):
+    """
+    Whether what a file says may be remembered by its size and time. One just
+    written may be written again within the same tick of the clock, at the
+    same size (£4.99 to £5.99), and would then look unchanged.
+    """
+    return time.time() - k[2] > 2
+
+
 def _read_json(path):
     k = _key(path)
     if k is None:
@@ -95,7 +104,8 @@ def _read_json(path):
         data = None
     if len(_PARSED) > 400:
         _PARSED.clear()
-    _PARSED[k] = data
+    if _settled(k):
+        _PARSED[k] = data
     return data
 
 
@@ -135,7 +145,8 @@ def _job_name(path):
                     name = json.loads(b'"' + m.group(1) + b'"')
     except (OSError, ValueError):
         name = ""
-    _NAMES[k] = name
+    if _settled(k):
+        _NAMES[k] = name
     return name
 
 
@@ -205,7 +216,7 @@ def _summarised(path, what, work):
     k = _key(path)
     if k is None:
         return None
-    k = (what, *k)
+    settled, k = _settled(k), (what, *k)
     if k not in _SUMMARY:
         try:
             with open(path, encoding="utf-8") as fh:
@@ -214,6 +225,8 @@ def _summarised(path, what, work):
             got = None
         if len(_SUMMARY) > 4000:
             _SUMMARY.clear()
+        if not settled:
+            return got
         _SUMMARY[k] = got
     return _SUMMARY[k]
 
