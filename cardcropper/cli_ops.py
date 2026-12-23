@@ -90,7 +90,7 @@ def batch_cmd(argv):
     ap.add_argument("--history", help="saved /jobs/history JSON (or a list of job names) — "
                                       "the codes already used in CardUploader")
     ap.add_argument("--fetch-history", action="store_true",
-                    help="read /jobs/history live with $CARDUPLOADER_TOKEN")
+                    help="read the batch history live with $CARDUPLOADER_TOKEN")
     ap.add_argument("--codes", help="comma-separated codes to use instead of the next ones")
     ap.add_argument("--per", type=int, default=batches.PER_BATCH)
     ap.add_argument("--order", choices=sorted(batches.batch.ORDERS), default="crops-last")
@@ -104,7 +104,10 @@ def batch_cmd(argv):
     if a.fetch_history:
         names = batches.fetch_history(os.environ.get("CARDUPLOADER_TOKEN", ""))
     elif a.history:
-        names = batches.load_history(a.history)
+        try:
+            names = batches.load_history(a.history)
+        except ValueError as exc:
+            sys.exit(f"refusing to pick codes: {exc}")
     elif a.codes:
         names = []
     else:

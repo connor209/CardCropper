@@ -185,6 +185,7 @@
             <button id="untick">Clear</button>
             <button id="relist">Refresh</button>
           </div>
+          <label class="small" id="listedToo" hidden><input type="checkbox" id="showListed"> <span></span></label>
           <div class="jobs" id="jobs" hidden></div>
           <div class="row">
             <button class="go" id="saveMany" disabled>Save job data</button>
@@ -271,9 +272,9 @@
 
   $("saveHistory").onclick = async () => {
     try {
-      const data = await api("GET", "/jobs/history");
+      const data = await P.allJobs((path) => api("GET", path));
       download("carduploader-history.json", data);
-      log("saved batch history — use it in CardCropper's Batch & price tab", "ok");
+      log(`saved batch history (${data.jobs.length} batches) — use it in CardCropper's Batch & price tab`, "ok");
     } catch (e) { log(e.message, "warn"); }
   };
 
@@ -296,7 +297,10 @@
 
   function filterJobs() {
     const want = $("find").value.toLowerCase().split(",").map((w) => w.trim()).filter(Boolean);
-    for (const j of jobs || []) j.row.hidden = want.length > 0 && !want.some((w) => j.name.toLowerCase().startsWith(w));
+    for (const j of jobs || []) {
+      j.row.hidden = (j.listed && !$("showListed").checked)
+        || (want.length > 0 && !want.some((w) => j.name.toLowerCase().startsWith(w)));
+    }
     lastTicked = -1;
   }
 
@@ -307,7 +311,8 @@
     manySay("Reading your batches…");
     try {
       const keep = new Set(ticked().map((j) => j.id));
-      const found = P.jobsIn(await api("GET", "/jobs/history"));
+      const found = P.jobsIn(await P.allJobs((path) => api("GET", path),
+        (n, of) => manySay(`Reading your batches… ${n}${of ? ` of ${of}` : ""}`)));
       $("jobs").innerHTML = "";
       jobs = found.map((j) => {
         const tick = el("input");
@@ -330,9 +335,12 @@
         $("jobs").append(row);
         return job;
       });
+      const listed = jobs.filter((j) => j.listed).length;
       $("jobs").hidden = !jobs.length;
+      $("listedToo").hidden = !listed;
+      $("listedToo").querySelector("span").textContent = `Show the ${listed} marked listed too`;
       filterJobs();
-      manySay(jobs.length ? `${count(jobs.length, "batch", "batches")}. Shift-click ticks a run of them.` : "CardUploader lists no batches.");
+      manySay(jobs.length ? `${count(jobs.length - listed, "batch", "batches")} not listed. Shift-click ticks a run of them.` : "CardUploader lists no batches.");
     } catch (e) { manySay(`Could not list your batches: ${e.message}`, "warn"); }
     working = false;
     manyTotals();
@@ -341,6 +349,7 @@
   $("many").addEventListener("toggle", () => { if ($("many").open && !jobs) listJobs(); });
   $("relist").onclick = listJobs;
   $("find").oninput = filterJobs;
+  $("showListed").onchange = filterJobs;
   $("tickShown").onclick = () => { shown().forEach((j) => { j.tick.checked = true; }); manySay(""); manyTotals(); };
   $("untick").onclick = () => { (jobs || []).forEach((j) => { j.tick.checked = false; }); manySay(""); manyTotals(); };
 

@@ -110,4 +110,23 @@ const rb = { id: "j", name: "PD", change: { created: "2026-12-23T10:00:00" },
 const rc = P.receipt(rb, { sent: 1, ok: true, synced: false, why: "" });
 assert.deepStrictEqual([rc.jobName, rc.changesCreated, rc.sent, rc.of, rc.refused, rc.ok, rc.synced],
                        ["PD", "2026-12-23T10:00:00", 1, 1, 1, true, false]);
-console.log("extension push: ok");
+
+// Every page of the batch list, or an error: never a short list.
+(async () => {
+  const all = Array.from({ length: 120 }, (_, i) => ({ jobId: `h${i}`, id: `h${i}`, jobName: i === 3 ? null : `J${i}`, listed: i % 2 === 0,
+    createdAt: "2026-12-21T10:00:00Z", settings: { sku_prefix: `P${i}` }, results: { totalCards: 50 } }));
+  const pages = (of, asked = []) => async (path) => {
+    const p = Number(/&page=(\d+)$/.exec(path)[1]);
+    asked.push(p);
+    return { jobs: all.slice((p - 1) * 50, p * 50), totals: { batches: of } };
+  };
+  const asked = [];
+  const got = await P.allJobs(pages(120, asked));
+  assert.deepStrictEqual([got.jobs.length, got.complete, asked], [120, true, [1, 2, 3]]);
+  const list = P.jobsIn(got);
+  assert.deepStrictEqual([list.length, list[0].cards, list[0].listed, list[1].listed, list[3].name], [120, 50, true, false, "P3"]);
+  await assert.rejects(P.allJobs(pages(121)), /120 of 121/);
+  await assert.rejects(P.allJobs(async () => [{ jobId: "x" }]), /not in the form/);
+  await assert.rejects(P.allJobs(async () => ({ jobs: [] })), /0 of \?/);
+  console.log("extension push: ok");
+})().catch((e) => { console.error(e); process.exit(1); });

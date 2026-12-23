@@ -6,7 +6,7 @@ Two ways in, both through the user's own logged-in session:
 
 * **Fetch with a token.** The extension's "Copy token for CardCropper"
   button copies the tab's session token. With it the app lists the jobs
-  (`GET /jobs/history`) and fetches one's data (`GET /jobs/{id}/data`). The
+  (`GET /jobs/history/view`) and fetches one's data (`GET /jobs/{id}/data`). The
   token lasts until the user signs out of CardUploader and is held in
   memory only, never written down.
 * **Collect from Downloads.** The extension's "Save job data" and "Save batch
@@ -29,7 +29,7 @@ import os
 import shutil
 import time
 
-from . import carduploader_api, folders
+from . import batches, carduploader_api, folders
 
 
 def batches_root():
@@ -37,21 +37,24 @@ def batches_root():
 
 
 def jobs_in(history):
-    """[{name, id, created, cards}] from a /jobs/history answer, newest first."""
+    """[{name, id, created, cards, listed}] from a batch history, newest first."""
     found, seen = [], set()
 
     def walk(node):
         if isinstance(node, dict):
             name = node.get("jobName") or node.get("job_name") or (
-                node.get("name") if ("id" in node or "jobId" in node) else None)
+                node.get("name") if ("id" in node or "jobId" in node) else None) or (
+                (node.get("settings") or {}).get("sku_prefix") if "jobId" in node else None)
             jid = node.get("jobId") or node.get("id") or node.get("_id")
             if isinstance(name, str) and jid and (name, str(jid)) not in seen:
                 seen.add((name, str(jid)))
-                cards = node.get("cardCount") or node.get("cards")
+                results = node.get("results") if isinstance(node.get("results"), dict) else {}
+                cards = node.get("cardCount") or node.get("cards") or results.get("totalCards")
                 found.append({"name": name, "id": str(jid),
                               "created": str(node.get("createdAt") or node.get("created")
                                              or node.get("date") or "")[:19],
-                              "cards": len(cards) if isinstance(cards, list) else cards or ""})
+                              "cards": len(cards) if isinstance(cards, list) else cards or "",
+                              "listed": node.get("listed") is True})
             for v in node.values():
                 walk(v)
         elif isinstance(node, list):
@@ -196,7 +199,11 @@ def collect_downloads(root=None, downloads=None, since_days=14):
                       if isinstance(r, dict) and r.get("jobName")]
         elif n.startswith("carduploader-history"):
             os.makedirs(settings_dir(), exist_ok=True)
-            paths = [os.path.join(settings_dir(), "carduploader-history.json")]
+            # An extension before 0.1.10 saved only the latest batch: never over a full list.
+            with open(src, encoding="utf-8") as fh:
+                whole = batches.is_whole(fh.read())
+            paths = [os.path.join(settings_dir(), "carduploader-history.json" if whole else
+                                  "carduploader-history-partial.json")]
             shutil.copyfile(src, paths[0])
         else:
             continue

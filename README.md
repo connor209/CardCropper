@@ -245,6 +245,7 @@ is read off the files each step writes, so it is always current.
 - **Show:** To do is yours. Someone else's was begun on another computer and
   not on this one. Not fetched is the rest of CardUploader's history, as you
   last listed it.
+  Batches marked listed on CardUploader are under Done.
 - **Pushed ✓** means CardUploader has the changes: the job's own data shows
   them, or the extension's receipt says they read back as sent. A push that
   stopped part way is red and at the top. After Apply, the extension (0.1.9)

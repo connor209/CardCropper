@@ -24,7 +24,6 @@ import datetime as _dt
 import json
 import os
 import re
-import urllib.request
 from dataclasses import asdict, dataclass, field
 
 from . import batch, imaging
@@ -153,6 +152,10 @@ def job_names(history):
                     found.append(node[key])
             if isinstance(node.get("name"), str) and ("id" in node or "jobId" in node):
                 found.append(node["name"])
+            # A batch renamed since still has its cards' SKUs under its first code.
+            prefix, tcg = node.get("sku_prefix"), str(node.get("tcg") or "").lower()
+            if isinstance(prefix, str) and ("pokemon" in tcg or "-" in prefix):
+                found.append(prefix)
             for v in node.values():
                 walk(v)
         elif isinstance(node, list):
@@ -200,10 +203,26 @@ def spend_code(code):
         fh.write(code + "\n")
 
 
+def is_whole(text):
+    """
+    Whether a saved history can be trusted to hold every batch. The bare list
+    of jobs that `/jobs/history` answers with has only the latest one.
+    """
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return True                                 # a typed list of names
+    return not (isinstance(data, list) and any(isinstance(x, dict) for x in data))
+
+
 def load_history(path):
-    """Job names from a saved `/jobs/history` JSON, or a plain list of names."""
+    """Job names from a saved batch history, or a plain list of names."""
     with open(path, encoding="utf-8") as fh:
         text = fh.read()
+    if not is_whole(text):
+        raise ValueError("this CardUploader history has only your latest batch in it, so codes could "
+                         "repeat. Get it again: CardUploader jobs… → List my jobs (or Save batch "
+                         "history in the extension, 0.1.10 or later)")
     try:
         data = json.loads(text)
     except ValueError:
@@ -213,19 +232,10 @@ def load_history(path):
     return job_names(data)
 
 
-def fetch_history(token, base=CARDUPLOADER, timeout=30):
-    """
-    `GET /jobs/history` with the user's own Firebase token.
-
-    The token lives in the logged-in CardUploader tab and expires after about
-    an hour, so it is taken fresh each run (the extension can copy it, or save
-    the history itself as a file for `load_history`). Unofficial endpoint.
-    """
-    req = urllib.request.Request(f"{base}/jobs/history",
-                                 headers={"Authorization": f"Bearer {token}",
-                                          "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return job_names(json.loads(resp.read().decode("utf-8")))
+def fetch_history(token):
+    """Every batch's name, live, with the token the extension copies."""
+    from . import carduploader_api
+    return job_names(carduploader_api.history(token))
 
 
 # ---------------------------------------------------------------- cropped folders
