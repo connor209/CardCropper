@@ -582,6 +582,8 @@
     const all = total(todo, "cards");
     let sent = 0;
     let stopped = "";
+    const jobsNow = [];
+    const receipts = [];
     for (const b of todo) setPill(b, "Waiting");
     progress(0, all);
     for (let i = 0; i < todo.length; i++) {
@@ -605,6 +607,10 @@
         });
       } catch (e) { r.why = e.message; log(`STOPPED: ${e.message}`, "warn"); }
       sent += r.sent;
+      if (r.tried) {
+        receipts.push(P.receipt(b, r));
+        if (r.job) jobsNow.push({ ...r.job, jobId: r.job.jobId || b.id, jobName: b.name });
+      }
       if (!r.ok) {
         stopped = `${b.name}: ${r.why}`;
         setPill(b, r.sent ? `Stopped at ${r.sent} / ${b.plan.items.length}` : "Stopped", "bad");
@@ -620,6 +626,13 @@
     if (stopped) say(`Stopped after ${count(sent, "card")}. ${stopped}`, "warn");
     else say(`Done: ${count(sent, "card")} sent, and read back as sent.`, "ok");
     busy(false);
+    if (receipts.length) {
+      const save = () => download(`carduploader-jobs-pushed-${receipts.length === 1 ? receipts[0].jobName.replace(/[^\w-]+/g, "_") : `${receipts.length}-batches`}.json`,
+                                  { kind: "cardcropper-jobs", jobs: jobsNow, receipts });
+      save();
+      log("saved what was pushed to Downloads. In CardCropper: Batches → Collect from Downloads", "ok");
+      offerReceipt(save);
+    }
     if (sent) offerReload();
   }
 
@@ -630,6 +643,7 @@
     let sent = 0;
     let why = "";
     let synced = true;
+    let now = null;
     for (const body of reqs) {
       try {
         const res = await api("POST", "/inventory/batch", body);
@@ -656,17 +670,25 @@
     log("re-reading the job…");
     try {
       const job = await api("GET", `/jobs/${id}/data`);
+      now = job;
       const bad = P.verify(plan.items.slice(0, sent), job);
       if (!bad.length) log(`verified: all ${sent} card(s) read back as sent`);
       for (const m of bad) log(`MISMATCH ${m.sku} ${m.field}: sent "${m.sent}", now "${m.now}"`, "warn");
       if (bad.length) why = why || `${count(bad.length, "change")} did not read back as sent (see the log)`;
     } catch (e) { log(`could not re-read: ${e.message}`, "warn"); why = why || "could not read it back to check"; }
-    return { sent, ok: !why, synced, why };
+    return { tried: true, sent, ok: !why, synced, why, job: now };
   }
 
   // The page loaded the batch before these edits and does not know about
   // them: it still shows the old values until it is reloaded, and editing a
   // card from that stale view is how a correct price gets typed over.
+  /** Chrome drops a page's second download if that was ever refused, so it can be saved again. */
+  function offerReceipt(save) {
+    const b = el("button", "", "Save receipt again");
+    b.title = "What was pushed, for CardCropper's Batches page. It should be in Downloads already.";
+    b.onclick = save;
+    $("act").append(b);
+  }
   function offerReload() {
     const b = el("button", "", "Reload page");
     b.onclick = () => location.reload();

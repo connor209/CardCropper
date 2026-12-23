@@ -55,6 +55,10 @@ CardUploader page, exactly as the batch page would make it.
      for "Synced" (about 30-60 s), then re-reads the job and reports every
      field that does not read back as sent. Each batch shows where it has
      got to; the full log is at the bottom of the panel.
+  5. It saves `carduploader-jobs-pushed-….json` to Downloads: each batch as it
+     now is, and a receipt (what was sent, whether it read back). CardCropper's
+     Batches page files it with **Collect from Downloads**. **Save receipt
+     again** is there in case Chrome blocked the download.
 
 **Several batches at once.** Pick several change files, or CardCropper's
 `push-together.json` (Price batches writes it when several batches are open).

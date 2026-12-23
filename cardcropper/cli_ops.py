@@ -135,9 +135,30 @@ def batch_cmd(argv):
     if a.history:
         days = (time.time() - os.path.getmtime(a.history)) / 86400
         if days >= 1:
-            print(f"NOTE: the CardUploader history is {int(days)} day(s) old. If batches were made "
-                  "on another computer since, save it again first, or codes can repeat.")
+            old = (f"the CardUploader history is {int(days)} day(s) old, so codes used on another "
+                   "computer since may not be in it. Get it again (CardUploader jobs… → List my "
+                   "jobs)")
+            if not codes and not a.dry_run:
+                sys.exit(f"refusing to pick codes: {old}, or put the codes to use in Codes.")
+            print(f"NOTE: {old}.")
     plan = batches.plan_batches(a.folders, a.game, a.language, names, a.per, a.order, codes)
+    if not codes and not a.dry_run:
+        # The other computer's codes too, through Comp Finder's claims.
+        from . import claims
+        try:
+            for _ in range(20):
+                taken = claims.hold_codes({b.code: len(b.cards) for b in plan})
+                if not taken:
+                    print("codes held in Comp Finder, so the other computer will not use them")
+                    break
+                print(f"in use on another computer: {', '.join(sorted(taken))}")
+                names = names + sorted(taken)
+                plan = batches.plan_batches(a.folders, a.game, a.language, names, a.per, a.order, codes)
+            else:
+                sys.exit("could not find codes the other computer is not using: put them in Codes.")
+        except Exception as exc:                            # noqa: BLE001 — offline, not signed in
+            print(f"NOTE: could not hold these codes in Comp Finder ({exc}). Check that nobody is "
+                  "making batches on the other computer.")
     print(f"latest code used: {batches.latest_code(names, a.game) or '(none)'}")
     for b in plan:
         missing = sum(1 for c in b.cards if c.missing)

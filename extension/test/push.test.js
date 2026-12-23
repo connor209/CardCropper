@@ -103,4 +103,11 @@ assert.deepStrictEqual(P.jobsIn({ data: { jobs: [
   { id: "b", name: "PJ", cards: [{ id: "c2", name: "Natu" }], createdAt: "2026-12-21T10:00:00Z" },
   { id: "b", name: "PJ" }, { id: "x" }] } }).map((j) => [j.id, j.name, j.cards]), [["b", "PJ", 1], ["a", "PD", 50]]);
 assert.deepStrictEqual(P.jobsIn({ success: true }), []);
+
+// The receipt CardCropper's Batches page reads.
+const rb = { id: "j", name: "PD", change: { created: "2026-12-23T10:00:00" },
+             plan: P.plan(file([{ sku: "KA7", field: "price", value: "4.49", old: "2.49" }, { sku: "NOPE", field: "price", value: "1" }], "pokemon"), job) };
+const rc = P.receipt(rb, { sent: 1, ok: true, synced: false, why: "" });
+assert.deepStrictEqual([rc.jobName, rc.changesCreated, rc.sent, rc.of, rc.refused, rc.ok, rc.synced],
+                       ["PD", "2026-12-23T10:00:00", 1, 1, 1, true, false]);
 console.log("extension push: ok");
