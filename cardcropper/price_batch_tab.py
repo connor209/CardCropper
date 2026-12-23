@@ -89,6 +89,7 @@ class PriceBatchTab(ttk.Frame):
         self.jobs = []
         #: The jobs open on this page, each with its own files.
         self.parts = []
+        self.twins = {}         # {sku: the same card, in another batch, it is priced as}
         #: Cards to price again once the run in progress ends: `again` had
         #: their grade or printing changed during it, `rule_again` a new rule.
         self.again, self.rule_again = set(), set()
@@ -518,6 +519,8 @@ class PriceBatchTab(ttk.Frame):
             if p.claim not in kept:
                 self._release(p)
         self.parts = taken
+        self.twins = {}
+        self._save(self._link())
         self.again.clear()
         self.rule_again.clear()
         self._show_batch_column()
@@ -571,8 +574,26 @@ class PriceBatchTab(ttk.Frame):
 
     @property
     def rows(self):
-        """Every open card, batch after batch."""
-        return [r for p in self.parts for r in p.batch["rows"]]
+        """Every open card, batch after batch, the same card twice as a copy of the first."""
+        return hb.as_copies([r for p in self.parts for r in p.batch["rows"]], self.twins)
+
+    def _link(self):
+        """Work out again which cards are the same one. The batches that changed."""
+        self.twins = hb.link_across([p.batch for p in self.parts], self.twins)
+        return self._follow()
+
+    def _follow(self):
+        """Give every copy in another batch what the card it follows has. The batches that changed."""
+        if not self.twins:
+            return []
+        by_sku = {r["sku"]: r for p in self.parts for r in p.batch["rows"]}
+        changed = []
+        for p in self.parts:
+            new = hb.follow(p.batch, self.twins, by_sku)
+            if new is not p.batch:
+                p.batch = new
+                changed.append(p)
+        return changed
 
     def _part_of(self, sku):
         return next((p for p in self.parts if any(r["sku"] == sku for r in p.batch["rows"])), None)
@@ -600,6 +621,7 @@ class PriceBatchTab(ttk.Frame):
                 continue
             p.batch = hb.log(new, note) if note else new
             changed.append(p)
+        changed += [p for p in self._follow() if p not in changed]
         self._save(changed)
         if fill:
             self._fill()
@@ -648,7 +670,8 @@ class PriceBatchTab(ttk.Frame):
         if self._pickup_after is not None:
             self.after_cancel(self._pickup_after)
         self._pickup_after = None
-        moved, freed, changed = [], [], []
+        moved, changed = [], []
+        follow = {r["sku"] for r in self.rows if not hb.needs_price(r)}
         for p in self.parts:
             try:
                 grades = change_files.listing_grades(p.path, p.job)
@@ -657,7 +680,6 @@ class PriceBatchTab(ttk.Frame):
                 continue
             before = {r["sku"]: (r["condition"], r["variant"], r.get("graded"), bool(r.get("held")))
                       for r in p.batch["rows"]}
-            follow = {r["sku"] for r in p.batch["rows"] if not hb.needs_price(r)}
             merged, _, _ = hb.merge_job(p.batch, p.job, grades, printings)
             here = [r["sku"] for r in merged["rows"]
                     if before.get(r["sku"]) != (r["condition"], r["variant"], r.get("graded"),
@@ -665,12 +687,13 @@ class PriceBatchTab(ttk.Frame):
             if here:
                 p.batch = hb.log(merged, f"picked up {len(here)} grade/printing change(s)")
                 moved += here
-                # A copy whose first copy was regraded now needs a price of its own.
-                freed += [r["sku"] for r in merged["rows"]
-                          if r["sku"] in follow and r["sku"] not in here and hb.needs_price(r)]
                 changed.append(p)
         if not moved:
             return
+        changed += [p for p in self._link() if p not in changed]
+        # A copy whose first copy was regraded now needs a price of its own.
+        freed = [r["sku"] for r in self.rows
+                 if r["sku"] in follow and r["sku"] not in moved and hb.needs_price(r)]
         self._save(changed)
         self._fill()
         for p in changed:
@@ -708,7 +731,7 @@ class PriceBatchTab(ttk.Frame):
             return
         rows = self.rows
         if skus is not None:
-            todo = [r for r in rows if r["sku"] in set(skus)]
+            todo = [r for r in rows if r["sku"] in set(skus) and hb.needs_price(r)]
         elif which == "selected":
             sel = set(self.tv.selection())
             # A copy is priced through its first copy; a card joining a live
@@ -796,6 +819,8 @@ class PriceBatchTab(ttk.Frame):
             return
         self._edit(lambda b: hb.set_settings(b, **change),
                    f"which sales count: {', '.join(f'{k} {v}' for k, v in change.items())}")
+        self._save(self._link())
+        self._fill()
         self._show_settings()
 
     # ------------------------------------------------------------ the table
@@ -895,8 +920,13 @@ class PriceBatchTab(ttk.Frame):
                          "listing keeps its own, and the change file leaves this card alone.")
         elif r.get("copy_of"):
             lead = hb.lead_of({"rows": self.rows}, r["sku"]) or {}
-            lines.append(f"Another copy of {r['copy_of']} ({r.get('catalog_sku')}): one listing, "
-                         f"one price — {_p(lead.get('price')) or 'not priced yet'}. Price "
+            other = self._part_of(r["copy_of"])
+            what = (f"in {other.name}: the same card, priced once"
+                    if other is not self._part_of(r["sku"]) else
+                    "priced once" if r["sku"] in self.twins else
+                    f"({r.get('catalog_sku')}): one listing, one price")
+            lines.append(f"Another copy of {r['copy_of']} {what} — "
+                         f"{_p(lead.get('price')) or 'not priced yet'}. Price "
                          f"{r['copy_of']}; a price typed here goes on {r['copy_of']}.")
         if new_title != r["title"]:
             lines.append(f"Title after your changes (what it is priced by): was \"{r['title']}\" "
@@ -974,14 +1004,15 @@ class PriceBatchTab(ttk.Frame):
                                 "keeps its own price — nothing to set here.", parent=self)
             return
         text = self.price_var.get().strip()
+        lead = hb.lead_of({"rows": self.rows}, r["sku"])["sku"]     # it may be in another batch
         if not text:
-            self._edit(lambda b: hb.set_price(b, r["sku"], None))
+            self._edit(lambda b: hb.set_price(b, lead, None))
             return
         p = hb.parse_price(text)
         if p is None:
             messagebox.showinfo("Your price", f"{text!r} is not a price.", parent=self)
             return
-        self._edit(lambda b: hb.set_price(b, r["sku"], p))
+        self._edit(lambda b: hb.set_price(b, lead, p))
         self._next_to_check(r["sku"])
 
     def use_comps(self):

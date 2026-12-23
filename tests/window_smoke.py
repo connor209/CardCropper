@@ -1367,8 +1367,8 @@ def several_batches_checks(work):
     def make(code, sub=None):
         folder = os.path.join(work, "sev", sub or code)
         os.makedirs(folder, exist_ok=True)
-        cards = [{"sku": f"{code}{i}", "title": f"Card{i} {i}/100 Set Pokemon NM", "cardName": f"Card{i}",
-                  "cardnumber": f"{i}/100", "setName": "Set", "variant": "Normal", "condition": "NM",
+        cards = [{"sku": f"{code}{i}", "title": f"Card{i} {i}/100 {code} Pokemon NM", "cardName": f"Card{i}",
+                  "cardnumber": f"{i}/100", "setName": code, "variant": "Normal", "condition": "NM",
                   "price": "2.49", "inventoryId": f"{code}-i{i}", "imageUrls": {},
                   "skus": [{"variant": "Normal", "condition": "Near Mint"}]} for i in (1, 2)]
         path = os.path.join(folder, f"job-{code}.json")
@@ -1568,6 +1568,125 @@ def several_batches_checks(work):
         gate.set()
         house_api.price_cards, house_api.list_rules = real
         messagebox.askyesno, messagebox.showinfo, messagebox.showerror = real_mb
+        root.destroy()
+
+
+def repeat_card_checks(work):
+    """The same card in two open batches is asked about once, shown once, and priced in both files."""
+    import json as _json
+    import time as _time
+    import tkinter as tk
+    from cardcropper import change_files, folders, house_api, house_batch as hb, ui
+    from cardcropper.price_batch_tab import PriceBatchTab
+
+    def make(code, names):
+        folder = os.path.join(work, code)
+        os.makedirs(folder)
+        cards = [{"sku": f"{code}{i}", "title": f"{n} 1/100 Set Pokemon LP", "cardName": n,
+                  "cardnumber": "1/100", "setName": "Set", "variant": "Normal", "condition": "LP",
+                  "price": "2.49", "inventoryId": f"{code}-{i}", "imageUrls": {}}
+                 for i, n in enumerate(names, 1)]
+        path = os.path.join(folder, f"job-{code}.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            _json.dump({"jobName": code, "jobId": f"id-{code}", "settings": {"tcg": "pokemon english"},
+                        "results": {"cards": cards}}, fh)
+        return path
+    a, b = make("TA", ["Klinklang", "Zacian"]), make("TB", ["Klinklang", "Scizor"])
+    folders.save_settings(grader="Tester", batches_root=work, recent={})
+    asked = []
+    real = house_api.price_cards, house_api.list_rules
+
+    def fake_price(cs, **kw):
+        asked.append(sorted(c["sku"] for c in cs))
+        return {c["sku"]: {"sku": c["sku"], "suggested_pence": 399, "n_comps": 2, "rule_key": "v1|x",
+                           "decision": "manual", "sales": []} for c in cs}
+    house_api.price_cards, house_api.list_rules = fake_price, lambda: ([], {}, "")
+    grades = {}
+    real_grades = change_files.listing_grades
+    change_files.listing_grades = lambda p, j: dict(grades)
+    root = tk.Tk()
+    try:
+        ui.apply_theme(root)
+        tab = PriceBatchTab(root)
+        tab.claims_api = {"get": lambda p: {"ok": True, "claims": []}, "post": lambda p, x: None}
+
+        def wait(cond, what):
+            end = _time.time() + 10
+            while _time.time() < end and not cond():
+                root.update()
+                _time.sleep(0.02)
+            root.update()
+            check(cond(), f"never happened: {what}; {tab.state_lbl.cget('text')}")
+
+        def opened(*paths):
+            tab.parts = []
+            tab.load_many(list(paths))
+            wait(lambda: len(tab.parts) == len(paths), "open")
+
+        def filed(code):
+            return {r["sku"]: r["price"] for r in hb.load(os.path.join(work, code, f"pricebatch-{code}.json"))["rows"]}
+
+        def sent(code):
+            batch = hb.load(os.path.join(work, code, f"pricebatch-{code}.json"))
+            return {c["sku"]: c["value"] for c in hb.price_changes(batch)[0]}
+        opened(a, b)
+        tab.price("unpriced")
+        wait(lambda: not tab._busy() and filed("TB")["TB2"] == 399, "priced")
+        check(asked == [["TA1", "TA2", "TB2"]], f"asked {asked}")
+        check([r["sku"] for r in tab.rows if hb.status(r) == "thin"] == ["TA1", "TA2", "TB2"], "repeat to check")
+        check(tab.tv.set("TB1", "decision") == "Same as TA1" and tab.tv.set("TB1", "status") == "Another copy",
+              tab.tv.item("TB1"))
+        check(filed("TA") == {"TA1": 399, "TA2": 399} and filed("TB") == {"TB1": 399, "TB2": 399}, "files")
+        check(not sent("TB"), "an unchecked price was sent")
+
+        # Checked or typed once, it is so in both files; typed on the copy, it goes on the first.
+        tab.auto_next.set(False)
+        tab._edit(lambda x: hb.mark_checked(x, ["TA1"]))
+        check(sent("TA") == {"TA1": "3.99"} and sent("TB") == {"TB1": "3.99"}, f"{sent('TA')} {sent('TB')}")
+        tab.focus_sku = "TB1"
+        tab._show_card()
+        check("in TA: the same card" in tab.facts.cget("text"), tab.facts.cget("text"))
+        tab.price_var.set("5.49")
+        tab.set_price()
+        check(tab._row("TA1")["price"] == 549 and filed("TB")["TB1"] == 549, "typed on the copy")
+        tab.price_var.set("")
+        tab.set_price()
+        check(filed("TA")["TA1"] is None and filed("TB")["TB1"] is None, "cleared in one only")
+        tab.price_var.set("5.49")
+        tab.set_price()
+
+        # The same batch on its own has everything it needs.
+        opened(b)
+        check(tab._row("TB1")["price"] == 549 and hb.status(tab._row("TB1")) == "checked", tab._row("TB1"))
+        # Priced differently by you on its own: neither is overwritten.
+        tab.focus_sku = "TB1"
+        tab._show_card()
+        tab.price_var.set("6.49")
+        tab.set_price()
+        opened(a, b)
+        check(not tab.twins and filed("TA")["TA1"] == 549 and filed("TB")["TB1"] == 649, "a typed price was lost")
+        tab.focus_sku = "TB1"
+        tab._show_card()
+        tab.price_var.set("5.49")
+        tab.set_price()
+        opened(a, b)
+        check(tab.twins == {"TB1": "TA1"}, tab.twins)
+
+        # Graded differently they are two cards: the price set for the other does not stay.
+        asked.clear()
+        grades["TB1"] = "HP"
+        tab.pick_up_changes()
+        check(not tab.twins and tab._row("TB1")["price"] is None, tab._row("TB1"))
+        wait(lambda: not tab._busy() and tab._row("TB1")["price"] == 399, "priced for its own grade")
+        check(asked == [["TB1"]] and filed("TA")["TA1"] == 549, f"asked {asked}")
+        # And graded alike again, one follows the other, with nothing to ask.
+        grades["TA1"] = "HP"
+        tab.pick_up_changes()
+        wait(lambda: not tab._busy(), "settled")
+        check(len(tab.twins) == 1, tab.twins)
+    finally:
+        change_files.listing_grades = real_grades
+        house_api.price_cards, house_api.list_rules = real
         root.destroy()
 
 
@@ -2123,6 +2242,8 @@ def window_checks():
     one_push_checks(tempfile.mkdtemp(prefix="cc-onepush-"))
     gc.collect()
     several_batches_checks(tempfile.mkdtemp(prefix="cc-several-"))
+    gc.collect()
+    repeat_card_checks(tempfile.mkdtemp(prefix="cc-repeat-"))
     fetch_several_checks()
     gc.collect()
     cu_several_checks(tempfile.mkdtemp(prefix="cc-cusev-"))

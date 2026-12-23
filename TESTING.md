@@ -59,6 +59,8 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 - [ ] 👍 / 👎 say they were kept.
 - [ ] Selected ▾ edits only the selected rows on screen.
 - [ ] Two copies of a card, one graded NM and one HP: each is priced on its own.
+- [ ] The same card in two batches opened together: one to price and check, the
+      other "Another copy", and both change files have the price.
 - [ ] A card on HOLD shows On HOLD, and the change file's summary names it as not sent.
 - [ ] NM at £15+: Home counts it; Show → NM £15+, Selected → Checked in hand clears it.
 - [ ] Open a batch graded on the other computer: it warns before opening.
