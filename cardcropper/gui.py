@@ -919,6 +919,9 @@ def main():
                 page = sh_.objects.get(key)
                 if page is not None:
                     page.refresh_jobs()
+            board = sh_.objects.get("batches")
+            if board is not None:
+                board._soon()                               # noqa: SLF001
         JobsWindow(root, on_fetched=fetched)
     sh_.actions = {"jobs": open_jobs, "freezes": sh_.open_freezes}
 
@@ -957,6 +960,12 @@ def main():
         page = sh_.objects.get("pricebatch")
         if page is not None and b.files.get("job"):
             page.load(b.files["job"])
+
+    def price_many(paths):
+        sh_.show("pricebatch")
+        page = sh_.objects.get("pricebatch")
+        if page is not None:
+            page.load_many(paths)
     sh_.add_tool("CardUploader jobs…", open_jobs, separator=True)
     # The history the extension saved, filed into the settings folder, is
     # what Make batches reads so a batch code is never reused.
@@ -966,7 +975,8 @@ def main():
         ops.history_var.set(saved_history)
     sh_.add_page("batches", lambda m: BatchesTab(m, actions={
         "grade": to_grade, "condition": to_condition, "variants": to_variants,
-        "batch": to_ops, "pricebatch": to_pricebatch, "jobs": open_jobs,
+        "batch": to_ops, "pricebatch": to_pricebatch, "price_many": price_many,
+        "jobs": open_jobs,
         "labels": lambda b: to_labels(b.files.get("job"))}))
 
     workers = (crop, split, condition, ops, grade, prices, lib, lookup)

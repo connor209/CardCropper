@@ -107,15 +107,64 @@ def fetch(job_names, get=None):
     if not keys:
         return {}
     try:
-        from . import house_api
-        get = get or house_api.http_get
-        res = get("/api/work-claims?jobs=" + urllib.parse.quote(",".join(keys), safe=","))
+        return _ask(keys, get)
     except Exception:                                       # noqa: BLE001 — claims never stop work
         return {}
+
+
+def _ask(keys, get=None):
+    """fetch(), raising when Comp Finder cannot say. Asked a few dozen at a time, for the URL's length."""
+    from . import house_api
+    get = get or house_api.http_get
     out = {}
-    for row in (res or {}).get("claims") or []:
-        out.setdefault(row.get("job_key"), {})[row.get("stage")] = row
+    for i in range(0, len(keys), 40):
+        res = get("/api/work-claims?jobs=" + urllib.parse.quote(",".join(keys[i:i + 40]), safe=","))
+        if not isinstance(res, dict) or "claims" not in res:
+            raise ValueError("Comp Finder does not keep claims yet")
+        for row in res["claims"] or []:
+            out.setdefault(row.get("job_key"), {})[row.get("stage")] = row
     return out
+
+
+def hold_codes(codes, get=None, post=None, wait=1.5):
+    """
+    Hold new batch codes ({code: cards}) for this computer, so the other one
+    does not give out the same. Returns the codes that turn out to be another
+    computer's; raises when Comp Finder cannot say.
+
+    A code is held by claiming its grading, not begun. Both computers asking
+    at once would each see it free, so what was written is read back a moment
+    later: the later claim stands, and the other computer moves on.
+    """
+    from . import house_api
+    get = get or (lambda path: house_api.http_get(path, timeout=20))
+    me = computer()
+
+    def others():
+        got = _ask(sorted(codes), get)
+        return got, {c for c in codes for row in (got.get(c) or {}).values()
+                     if row.get("computer") != me}
+    had, taken = others()
+    if taken:
+        return taken
+    new = [c for c in codes if not had.get(c)]
+    for c in new:
+        (post or house_api.http_post)("/api/work-claims", {
+            "job_key": c, "job_name": c, "stage": "grading", "state": "released", "who": who(),
+            "computer": me, "done": 0, "total": codes[c]})
+    if new:
+        time.sleep(wait)
+        now, taken = others()
+        if any(not now.get(c) for c in new):
+            raise ValueError("Comp Finder did not keep them")
+    return taken
+
+
+def someone_elses(by_stage, me=None):
+    """Whether another computer has worked on this job and this one has not."""
+    rows = list((by_stage or {}).values())
+    me = computer() if me is None else me
+    return bool(rows) and all(r.get("computer") != me for r in rows)
 
 
 def warning(by_stage, stage, job_name="", me=None, now=None):

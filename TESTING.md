@@ -22,8 +22,13 @@ and reload the Chrome extension (`chrome://extensions` → reload).
 
 ## 2. Batches page
 - [ ] Set the Batches folder to where your batches really live.
-- [ ] Every batch you expect is listed; the stage columns match reality.
-- [ ] **Go to: next step** opens the right page with the right file loaded.
+- [ ] Every batch you expect is listed, fetched ones too; the columns match reality.
+- [ ] The blue button does the selected batch's next step, with the right file loaded.
+- [ ] Tick three: Grade, Price and Write change file each take all three.
+- [ ] Apply a change file: the extension (0.1.9) saves a receipt; Collect from Downloads here turns Pushed to ✓.
+- [ ] List a batch, Fetch again: Listed goes up, and the batch moves to Done.
+- [ ] A batch the other person is grading is under Someone else's, with their name.
+- [ ] Make batches on both computers in turn: no code comes up twice.
 - [ ] Refresh on a big folder is quick (seconds, not a hang).
 
 ## 3. CardUploader jobs

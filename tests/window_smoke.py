@@ -197,10 +197,11 @@ def pipeline_checks(work):
         grading.record(os.path.join(folder, "grades-KA.csv"), sku,
                        grading.Assessment("LP"), "LP", [])
     ka = status()
-    check(ka.stages["graded"][0] and ka.next_page == "variants", f"after grading: {ka.stages}")
+    check(ka.stages["graded"][0] and ka.next_page == "jobs", f"after grading: {ka.stages}")
     with open(os.path.join(folder, "job.json"), "w", encoding="utf-8") as fh:
         _json.dump({"jobName": "KA", "jobId": "j1", "results": {"cards": []}}, fh)
     check(status().files.get("job"), "saved job data not found by its jobName")
+    check(status().next_page == "variants", "special printings are checked before pricing")
     # The Batches page's Stream labels button: off without job data, on with
     # it, and it hands over the batch whose job it is.
     from cardcropper.batches_tab import BatchesTab
@@ -235,7 +236,7 @@ def pipeline_checks(work):
     with open(os.path.join(folder, "priced-KA.json"), "w", encoding="utf-8") as fh:
         _json.dump([{"sku": "KA1", "suggested": 2.49}], fh)
     ka = status()
-    check(ka.stages["priced"][0] and ka.next_page == "batch"
+    check(ka.stages["priced"][0] and ka.next_page == "changes"
           and ka.next_step == "Write the change file", f"after pricing: {ka.stages}")
     # A batch priced on the Price batches page is read from its own file.
     from cardcropper import house_batch
@@ -243,13 +244,238 @@ def pipeline_checks(work):
         {"sku": "KA1", "title": "Card 1/100", "cardName": "Card", "price": "2.49"}]}})
     house_batch.save(house_batch.set_price(pb, "KA1", 499), os.path.join(folder, "pricebatch-KA.json"))
     ka = status()
-    check(ka.stages["priced"] == (True, "Price batches: Ready to push") and ka.files.get("job"),
+    check(ka.stages["priced"] == (True, "Ready to push") and ka.files.get("job"),
           f"price batch not read: {ka.stages['priced']}")
     os.remove(os.path.join(folder, "pricebatch-KA.json"))
     with open(os.path.join(folder, "changes-KA.json"), "w", encoding="utf-8") as fh:
         _json.dump({"changes": [{}, {}]}, fh)
     ka = status()
-    check(ka.next_step == "Done" and "2 change" in ka.stages["changes"][1], ka.stages)
+    check(ka.next_page == "push" and "2 change" in ka.stages["changes"][1], ka.stages)
+
+
+def board_checks(work):
+    """The job board: a batch's life from fetched to listed, said only as far as it is known."""
+    import json as _json
+    import time as _time
+    import tkinter as tk
+    from tkinter import messagebox
+    from cardcropper import (change_files, claims, cu_jobs, cu_window, eye_grade, folders, grading,
+                             house_api, house_batch as hb, pipeline, today, ui, variants)
+    from cardcropper.batches_tab import BatchesTab
+    root = os.path.join(work, "board")
+    downloads = os.path.join(work, "dl")
+    os.makedirs(root)
+    os.makedirs(downloads)
+    folders.save_settings(batches_root=root)
+
+    def job(name, n=2, price="2.49", cond="NM", status=""):
+        return {"jobName": name, "jobId": f"id-{name}", "settings": {"tcg": "pokemon english"},
+                "results": {"cards": [
+                    {"sku": f"{name}{i}", "inventoryId": f"{name}{i}", "title": f"C{i} {i}/100 NM",
+                     "cardName": f"C{i}", "variant": "Normal", "condition": cond, "price": price,
+                     "status": status, "imageUrls": {}} for i in range(1, n + 1)]}}
+
+    def at(name):
+        return {b.name: b for b in pipeline.scan(root)}[name]
+
+    path = cu_jobs.save_job(job("PA"), root=root)
+    gpath = os.path.join(root, "PA", "grades-PA.csv")
+    check(at("PA").next_page == "grade" and at("PA").kind == "job", f"fetched only: {at('PA')}")
+    for s in ("PA1", "PA2"):
+        grading.record(gpath, s, grading.Assessment("LP"), "LP", [])
+    check(at("PA").next_page == "pricebatch", f"graded: {at('PA').stages}")
+    pbp = hb.path_for(path, "PA")
+
+    def price(pence):
+        j = variants.load_job(path)
+        b = hb.load(pbp) if os.path.exists(pbp) else hb.new_batch(j)
+        b, _, _ = hb.merge_job(b, j, change_files.listing_grades(path, j))
+        hb.save(hb.set_price(hb.set_price(b, "PA1", pence), "PA2", pence), pbp)
+    price(499)
+    check(at("PA").next_page == "changes" and at("PA").value == 9.98, f"priced: {at('PA')}")
+    cpath, _ = change_files.write(path)
+    check(at("PA").next_page == "push" and at("PA").stages["pushed"] == (False, "4 to push"),
+          f"written is not pushed: {at('PA').stages}")
+    # Saved again unchanged: still the same work. Priced or graded afresh: written too soon.
+    hb.save(hb.load(pbp), pbp)
+    check(at("PA").next_page == "push", "saving the same work again made it stale")
+    price(599)
+    check(at("PA").next_page == "changes" and "edited since" in at("PA").stages["changes"][1], "price edited")
+    price(499)
+    grading.record(gpath, "PA2", grading.Assessment("MP"), "MP", [])
+    check(at("PA").next_page == "changes", "a grade keyed since the file was not noticed")
+    price(499)
+    cpath, _ = change_files.write(path)
+    with open(cpath, encoding="utf-8") as fh:
+        made = _json.load(fh)["created"]
+
+    def receipt(ok, sent, jobs=(), name="PA", when="2026-12-23T18:00:00Z", **more):
+        with open(os.path.join(downloads, "carduploader-jobs-pushed-PA.json"), "w",
+                  encoding="utf-8") as fh:
+            _json.dump({"kind": "cardcropper-jobs", "jobs": list(jobs), "receipts": [dict(
+                {"jobName": name, "changesCreated": made, "at": when, "sent": sent, "of": 2,
+                 "ok": ok, "synced": True, "why": "" if ok else "HTTP 500"}, **more)]}, fh)
+        return cu_jobs.collect_downloads(root, downloads)
+    receipt(False, 1)
+    b = at("PA")
+    check(b.stopped and b.next_page == "push" and "1 of 2" in b.stages["pushed"][1]
+          and b.trouble == "HTTP 500", f"a push that stopped: {b}")
+    # Finished, and nothing refetched: the receipt is enough. An older one never wins.
+    receipt(True, 2, when="2026-12-23T18:30:00Z")
+    check(at("PA").stages["pushed"][0] and at("PA").next_page == "list" and not at("PA").trouble,
+          f"pushed: {at('PA')}")
+    # Some refused: not pushed, unless CardUploader has them already (the file picked again).
+    part = job("PA", price="4.99", cond="LP")
+    receipt(True, 1, [part], when="2026-12-23T18:40:00Z", refused=1)
+    check(at("PA").next_page == "changes" and at("PA").stages["pushed"] == (False, "1 change(s) not sent"),
+          f"a refused card passed for pushed: {at('PA')}")
+    part["results"]["cards"][1]["condition"] = "MP"
+    receipt(True, 1, [part], when="2026-12-23T18:45:00Z", refused=1)
+    check(at("PA").next_page == "list" and not at("PA").trouble, f"already done, not refused: {at('PA')}")
+    receipt(True, 2, [job("PA")], when="2026-12-23T18:50:00Z")
+    receipt(False, 1, when="2026-12-23T17:00:00Z")
+    check(at("PA").stages["pushed"][0], "an older receipt replaced a newer")
+    # A receipt for another change file says nothing about this one; the job's own data does.
+    os.remove(cu_jobs.receipt_path("PA", root))
+    made = "2020-01-01T00:00:00"
+    receipt(True, 2)
+    check(not at("PA").stages["pushed"][0], "a receipt for an older file counted")
+    now = job("PA", price="4.99")
+    now["results"]["cards"][0]["condition"] = "Lightly Played"
+    now["results"]["cards"][1]["condition"] = "MP"
+    cu_jobs.save_job(now, root=root)
+    check(at("PA").stages["pushed"][0], f"CardUploader has it all: {at('PA').stages}")
+    price(499)
+    check(at("PA").stages["changes"][0], "merging the pushed job made its change file stale")
+    for c in now["results"]["cards"]:
+        c["status"] = "listed"
+    cu_jobs.save_job(now, root=root)
+    check(at("PA").next_step == "Done", f"listed: {at('PA').stages}")
+    # On HOLD, a card is not waited for.
+    now["results"]["cards"][1]["status"] = ""
+    cu_jobs.save_job(now, root=root)
+    check(at("PA").next_page == "list", "one unlisted")
+    grading.record(gpath, "PA2", grading.Assessment("HOLD"), "HOLD", [])
+    check(at("PA").stages["listed"][0], "a HOLD card is waited for")
+    check(at("PA").next_page == "changes", "put on HOLD since the file was written")
+    change_files.write(path)
+    check(at("PA").next_step == "Done", f"nothing left to change: {at('PA').stages}")
+    # All for sale and never touched here is not work; nor is it hidden once it is begun.
+    cu_jobs.save_job(job("OLD", status="listed"), root=root)
+    check(at("OLD").next_step == "Done", at("OLD"))
+
+    # The other computer's codes: held for this one, or passed over.
+    held, me = {}, claims.computer()
+
+    def get(p):
+        return {"claims": [r for r in held.values() if r["job_key"] in p.split("=")[1].split(",")]}
+
+    def post(p, body):
+        held.setdefault(body["job_key"], body)
+    held["QA"] = {"job_key": "QA", "stage": "grading", "computer": "OTHER"}
+    check(claims.hold_codes({"QA": 50, "QB": 50}, get, post, wait=0) == {"QA"} and "QB" not in held,
+          "a code in use elsewhere, and nothing held until that is settled")
+    check(claims.hold_codes({"QB": 50}, get, post, wait=0) == set() and held["QB"]["computer"] == me,
+          "code not held")
+
+    def raced(p, body):
+        held[body["job_key"]] = dict(body, computer="OTHER")
+    check(claims.hold_codes({"QC": 50}, get, raced, wait=0) == {"QC"}, "both at once")
+    for bad in (lambda p, x: None, ):
+        try:
+            claims.hold_codes({"QD": 50}, get, bad, wait=0)
+            check(False, "said a code was held when it was not")
+        except ValueError:
+            pass
+    check(set(claims.fetch([f"N{i}" for i in range(95)], get=lambda p: {"claims": [
+        {"job_key": p.count(",") + 1, "stage": "grading"}]})) == {40, 15}, "claims not asked in parts")
+
+    # On screen.
+    cu_jobs.save_job(job("PB"), root=root)
+    cu_jobs.save_job(job("PC"), root=root)
+    from cardcropper.conditioning import settings_dir
+    with open(os.path.join(settings_dir(), "carduploader-history.json"), "w", encoding="utf-8") as fh:
+        _json.dump({"jobs": [{"jobName": n, "id": f"id-{n}", "cardCount": 50,
+                              "createdAt": "2026-12-20T10:00:00Z"} for n in ("PA", "PX", "PY")]}, fh)
+    theirs = [{"job_key": k, "stage": "grading", "computer": "OTHER", "who": "Sam", "state": "working",
+               "done_count": 23, "total_count": 50, "updated_at": "2099-01-01T00:00:00Z"}
+              for k in ("PX", "PC")]
+    opened, written, graded, asked = [], [], [], []
+    saved = (today._downloads_waiting, change_files.write_and_offer, eye_grade.EyeGrader,
+             messagebox.askokcancel, messagebox.askyesno, messagebox.showinfo, claims.Claim)
+    today._downloads_waiting = lambda: ["one"]
+    change_files.write_and_offer = lambda parent, jobs: written.append(jobs) or [p for _, p in jobs]
+    eye_grade.EyeGrader = lambda *a, **k: graded.append([j["jobName"] for _, j in k["jobs"]])
+    messagebox.askokcancel = lambda t, m, **k: asked.append(m) or True
+    messagebox.askyesno = lambda t, m, **k: asked.append(m) or False
+    messagebox.showinfo = lambda t, m, **k: asked.append(m)
+    w = tk.Tk()
+    try:
+        ui.apply_theme(w)
+        page = tk.Frame(w)
+        page.pack(fill="both", expand=True)
+        bt = BatchesTab(page, actions={"price_many": opened.append, "jobs": lambda: opened.append("jobs"),
+                                       "pricebatch": lambda b: opened.append(b.name)},
+                        claims_get=lambda p: {"claims": theirs})
+
+        def pump(until):
+            end = _time.time() + 15
+            while _time.time() < end and not until():
+                w.update()
+                _time.sleep(0.02)
+            check(until(), "the board did not get there")
+
+        def names():
+            return [bt.batches[i].name for i in bt.tv.get_children()]
+
+        def show(which):
+            bt.show_var.set(which)
+            bt._draw()
+            return names()
+        bt.refresh()
+        pump(lambda: bt.by_job and bt.all)
+        check("Collect 1" in bt.collect_btn.cget("text"), "downloads not offered")
+        check(show("todo") == ["PB"], f"to do: {show('todo')}")
+        check(sorted(show("theirs")) == ["PC", "PX"], f"theirs: {show('theirs')}")
+        check(show("remote") == ["PY"] and sorted(show("done")) == ["OLD", "PA"], f"{show('remote')} {show('done')}")
+        check(len(show("all")) == 6 and "2 someone else's" in bt.status.cget("text"), bt.status.cget("text"))
+        row = {b.name: i for i, b in bt.batches.items()}
+        check("grading by Sam (23 of 50)" in bt.tv.set(row["PX"], "who"), "who")
+        # Ticks stay when the row is filtered away, and the buttons act on them all.
+        bt._tick([row["PB"], row["PC"], row["PY"]])
+        show("todo")
+        check(bt.many["price"][0].cget("text") == "Price (3)", bt.many["price"][0].cget("text"))
+        bt.price()
+        check([os.path.basename(p) for p in opened[-1]] == ["job-PB.json", "job-PC.json"]
+              and "PY" in asked[-1], f"price several: {opened} {asked}")
+        bt.grade()
+        check(graded[-1] == ["PB", "PC"], graded)
+        bt.write()
+        check([n for n, _ in written[-1]] == ["PB", "PC"], written)
+        # The next step is the selected row's alone.
+        bt.tv.selection_set(bt.tv.get_children()[0])
+        bt.go_next()
+        check(graded[-1] == ["PB"] and len(bt.ticked) == 3, f"next step took the ticks: {graded}")
+        # Fetch again: with no token, the window that takes one; with one, straight away.
+        bt.fetch()
+        check(opened[-1] == "jobs", "no token")
+        cu_window._TOKEN["value"] = "a=b"
+        real = cu_jobs.fetch_job
+        cu_jobs.fetch_job = lambda j, token, root=None: cu_jobs.save_job(job(j["name"], status="listed"), root=root)
+        try:
+            n = len(asked)
+            bt.fetch()
+            pump(lambda: len(asked) > n and not bt.worker.is_alive())
+            check("Fetched 3 of 3" in asked[-1], asked[-1])
+            w.update()
+            pump(lambda: sorted(show("done")) == ["OLD", "PA", "PB", "PY"])   # PC is still Sam's
+        finally:
+            cu_jobs.fetch_job = real
+            cu_window._TOKEN["value"] = ""
+    finally:
+        (today._downloads_waiting, change_files.write_and_offer, eye_grade.EyeGrader,
+         messagebox.askokcancel, messagebox.askyesno, messagebox.showinfo, claims.Claim) = saved
+        w.destroy()
 
 
 def daily_checks(work):
@@ -1473,6 +1699,9 @@ def push_safety_checks(work):
     check(make("s1", "--history", hist, "--codes", "WC") == ["manifest-WC.json"], "remade under its own code")
     check("already used" in make("s3", "--history", hist, "--codes", "WD"), "another folder's code taken")
     shutil.rmtree(os.path.join(work, "s2"))
+    os.utime(hist, (_time.time() - 3 * 86400,) * 2)
+    check("3 day(s) old" in make("s5", "--history", hist), "codes picked from an old history")
+    os.utime(hist)
     check(make("s4", "--history", hist) == ["manifest-WE.json"], "a spent code came back")
     cu_jobs.fetch_history("t", get=lambda token: {"jobs": [{"jobName": "WZ", "id": "9"}]})
     with open(os.path.join(settings_dir(), "carduploader-history.json"), encoding="utf-8") as fh:
@@ -1849,6 +2078,7 @@ def window_checks():
     fetch_several_checks()
     cu_several_checks(tempfile.mkdtemp(prefix="cc-cusev-"))
     push_safety_checks(tempfile.mkdtemp(prefix="cc-psafe-"))
+    board_checks(tempfile.mkdtemp(prefix="cc-board-"))
     grade_undo_checks(tempfile.mkdtemp(prefix="cc-gundo-"))
     from cardcropper import gui, guide, ui, updater
     import cardcropper.shell as shell_mod

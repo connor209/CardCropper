@@ -228,6 +228,12 @@
     return files;
   }
 
+  /** What CardCropper's Batches page keeps of one batch's push: which file, how far, and if it held. */
+  function receipt(b, r) {
+    return { jobId: b.id, jobName: b.name, changesCreated: b.change.created || "", at: new Date().toISOString(),
+             sent: r.sent, of: b.plan.items.length, refused: overview(b.plan).n.refused, ok: r.ok, synced: r.synced, why: r.why || "" };
+  }
+
   /**
    * A plan as the panel shows it: one entry per card to be edited, with only
    * what really differs — { sku, title, listed, price?, condition?, variant?,
@@ -333,7 +339,7 @@
   }
 
   const api = { CONDITION_NAMES, YGO_MIN_PRICE, cards, gameOfTcg, conditionCode, swapCondition,
-                swapVariant, tcgplayerSku, changeFiles, plan, overview, jobsIn, requests, verify, syncStatuses };
+                swapVariant, tcgplayerSku, changeFiles, plan, overview, receipt, jobsIn, requests, verify, syncStatuses };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CCPush = api;
 })(typeof self !== "undefined" ? self : this);

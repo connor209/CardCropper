@@ -15,7 +15,7 @@ import json
 import os
 import tempfile
 
-from . import grading, house_batch as hb, variants
+from . import grading, house_batch as hb, pipeline, variants
 
 
 class NothingToWrite(ValueError):
@@ -67,7 +67,13 @@ def write(job_path):
         except SystemExit as exc:
             raise ValueError(f"{exc}\n{out.getvalue()}".strip()) from None
     tag = name or job.get("jobId") or job.get("id") or job.get("_id") or "job"
-    return os.path.join(folder, f"changes-{tag}.json"), out.getvalue()
+    path = os.path.join(folder, f"changes-{tag}.json")
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    # What it was made from, so the Batches page can tell when that has changed since.
+    data["from"] = pipeline.fingerprint(folder, name)
+    hb.save(data, path)
+    return path, out.getvalue()
 
 
 def write_and_offer(parent, jobs):

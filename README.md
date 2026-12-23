@@ -231,11 +231,32 @@ through the change file and the extension's diff and Apply.
 image paths are found again beside the manifest when the stored path no
 longer exists, so a batch opens wherever its folder now lives.
 
-**Batches** (under Home) lists every batch under a folder you choose, with a
-column per stage — batched (and crop-check HOLDs), graded, variants decided,
-priced (and whether the run report is READY), change file — read off the
-files each step writes, so it is always current. **Go to: <next step>** opens
-the page that step happens on with the batch's own file loaded. Pages that
+**Batches** (under Home) is the job board: every batch under a folder you
+choose, made here or fetched from CardUploader, what is nearest to being for
+sale first. Each row has its next step, value, age in days, how far it is
+graded, priced, pushed and listed, and who has it (see "Two computers"). It
+is read off the files each step writes, so it is always current.
+
+- **One batch:** select it; the blue button does its next step, on the page
+  it happens on, with its own file loaded.
+- **Several:** click the ✓ column (or Space) to tick them, then **Grade**,
+  **Price**, **Write change file** (one file to pick for all of them) or
+  **Fetch again**.
+- **Show:** To do is yours. Someone else's was begun on another computer and
+  not on this one. Not fetched is the rest of CardUploader's history, as you
+  last listed it.
+- **Pushed ✓** means CardUploader has the changes: the job's own data shows
+  them, or the extension's receipt says they read back as sent. A push that
+  stopped part way is red and at the top. After Apply, the extension (0.1.9)
+  saves the receipt and the job as it now is to Downloads; **Collect from
+  Downloads** on this page files both, so there is no need to fetch the job
+  again. A push made with an older extension shows once the job is fetched.
+- **Edited since it was written:** a grade, printing or price changed after
+  the change file was made, so write it again.
+- **Listed** is as of the last fetch: **Fetch again** after listing. Cards on
+  HOLD are not waited for.
+
+Pages that
 open files have a **Recent** menu beside **Open…**.
 
 Every page says in one line what it is for, and has a step-by-step guide
@@ -663,7 +684,10 @@ counts), and after any code already given out on this computer or in a
 manifest under the Batches folder, so making batches twice from one saved
 history does not repeat a code. A folder already made into a batch is refused
 unless its own code is put in Codes. **On two computers**, save the history
-again before making batches: neither sees codes the other has not uploaded. That list comes from CardUploader's batch
+again before making batches: a history over a day old is refused. New codes
+are also held in Comp Finder, so the other computer passes over them; when
+Comp Finder cannot be reached it says so, and only one of you should make
+batches at a time. That list comes from CardUploader's batch
 history: save it with the extension's **Save batch history** and pass it as
 `--history`, or set `CARDUPLOADER_TOKEN` and use `--fetch-history`. Without
 one or the other it refuses to pick codes — a reused code puts two cards

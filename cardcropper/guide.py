@@ -33,16 +33,20 @@ PAGES = {
     "batches": dict(
         label="Batches", icon="☰",
         title="Batches",
-        lead="Every batch under a folder, how far each has got, and its next step.",
+        lead="Every batch, how far each has got, who has it, and what to do next.",
         guide="""\
 Choose the folder your batches live under (once — it is remembered).
 
-Each row is a batch: one coded for CardUploader (from its manifest), or one conditioned
-from an export. The columns say how far each stage has got — batched, graded, variants,
-priced, change file — read off the files those steps write, so it is always current.
+Every batch made here or fetched from CardUploader is a row, what is nearest to being for
+sale at the top. To do is yours; Someone else's was begun on the other computer; Not
+fetched is the rest of CardUploader's history, as you last listed it.
 
-Select a batch and Go to: its next step opens the page that step happens on, with the
-batch's own file loaded."""),
+One batch: select it, and the blue button does its next step.
+Several: click the ✓ column to tick them, then Grade, Price or Write change file.
+
+Pushed ✓ means it is in CardUploader, not just written to a file. After Apply the
+extension saves what it did to Downloads: press Collect from Downloads here. Listed is as
+of the last fetch, so Fetch again after listing."""),
 
     "folders": dict(
         label="Scan folders", icon="▣",

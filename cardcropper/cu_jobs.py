@@ -12,7 +12,8 @@ Two ways in, both through the user's own logged-in session:
 * **Collect from Downloads.** The extension's "Save job data" and "Save batch
   history" buttons write `job-<name>.json` and `carduploader-history.json` to
   Downloads; the app files each where it belongs. "Save several batches"
-  writes one `carduploader-jobs-….json` holding every job ticked.
+  writes one `carduploader-jobs-….json` holding every job ticked, and Apply
+  saves the same kind of file: the jobs as they now are, with a receipt each.
 
 Where a job belongs: beside its batch's `manifest-<code>.json` (the job is
 named after the batch code), which is where Variants, Batch & price and the
@@ -87,6 +88,40 @@ def save_job(data, name=None, root=None):
     return path
 
 
+def receipt_path(name, root=None):
+    return os.path.join(destination(name, root), f"push-receipt-{name}.json")
+
+
+def save_receipt(receipt, root=None):
+    """
+    Keep the extension's word on what it applied beside the job, for the
+    Batches page. One per job, the latest: files collected late do not
+    replace a newer one.
+    """
+    path = receipt_path(receipt["jobName"], root)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            if str(json.load(fh).get("at") or "") > str(receipt.get("at") or ""):
+                return path
+    except (OSError, ValueError, AttributeError):
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".part", "w", encoding="utf-8") as fh:
+        json.dump(receipt, fh, indent=1)
+    os.replace(path + ".part", path)
+    return path
+
+
+def saved_history():
+    """The jobs history last listed or collected, or None."""
+    from .conditioning import settings_dir
+    try:
+        with open(os.path.join(settings_dir(), "carduploader-history.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
 def fetch_history(token, get=None):
     """Every job, from CardUploader — kept too, as the history Make batches takes its codes from."""
     from .conditioning import settings_dir
@@ -157,6 +192,8 @@ def collect_downloads(root=None, downloads=None, since_days=14):
             # A job that cannot be written raises, and the file stays in
             # Downloads with every one of them to collect again.
             paths = [save_job(j, None, root) for j in data.get("jobs") or []]
+            paths += [save_receipt(r, root) for r in data.get("receipts") or []
+                      if isinstance(r, dict) and r.get("jobName")]
         elif n.startswith("carduploader-history"):
             os.makedirs(settings_dir(), exist_ok=True)
             paths = [os.path.join(settings_dir(), "carduploader-history.json")]

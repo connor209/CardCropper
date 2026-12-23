@@ -5,7 +5,7 @@ is done on.
 Worked out fresh from the same files and records the pages use, so it is
 never a to-do list that has to be kept up to date by hand:
 
-* batches whose next step is grading, variants, pricing or the change file
+* batches whose next step is grading, variants, pricing, the change file, pushing or listing
   (pipeline.scan under the Batches folder);
 * Terapeak checks waiting (terapeak.queue);
 * NM cards priced £15 or more still to be checked in hand;
@@ -115,13 +115,12 @@ def in_hand_due(batches, root=None):
     on Price batches under `root` (marked there), and from the older Price &
     report files of batches never priced there (marked in the grades file).
     """
-    from . import grading, house_batch, pipeline, pricing, report
+    from . import grading, pipeline, pricing, report
     due = []
     for dirpath, names in (pipeline._walk(root) if root else ()):     # noqa: SLF001
         for n in names:
             if n.startswith("pricebatch-") and n.endswith(".json"):
-                pb = pipeline._read_json(os.path.join(dirpath, n))    # noqa: SLF001
-                due += house_batch.in_hand_due((pb or {}).get("rows") or [])
+                due += (pipeline.price_summary(os.path.join(dirpath, n)) or {}).get("in_hand", [])
     for b in batches:
         priced_path = b.files.get("priced")
         if not priced_path or b.files.get("pricebatch"):
